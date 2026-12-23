@@ -147,8 +147,8 @@ graph TB
 | `go test ./...` | 243 test functions (479 passing cases including subtests; 2 optional corpus tests skip by default) |
 | `go test -race ./...` | Clean |
 | `go test -cover ./...` | 66.6% of statements in the main package |
-| `golangci-lint run` | Runs in CI. Last local result: 0 issues on 2026-08-13; not re-run since, because the local build does not support Go 1.27 (errcheck, govet, staticcheck, gosec, errorlint, ineffassign, unused, bodyclose, nilerr, misspell, unconvert, wastedassign) |
-| `govulncheck ./...` | Runs in CI. Last local result: no vulnerabilities on 2026-08-13; not re-run since, for the same reason |
+| `golangci-lint run` | 0 issues with v2.16.0 (errcheck, govet, staticcheck, gosec, errorlint, ineffassign, unused, bodyclose, nilerr, misspell, unconvert, wastedassign) |
+| `govulncheck ./...` | No vulnerabilities found with Go 1.27.5. Build releases with a current Go version: the first 1.25 release has known standard-library vulnerabilities |
 | Browser tests (`browser-tests/`) | 2 of 2 pass |
 | Cross-compilation | Windows amd64, macOS arm64 and Linux arm64 build |
 
@@ -1106,7 +1106,7 @@ graph TB
 
 | Category | Files | Lines of Code |
 |----------|-------|---------------|
-| **FlatScan source** | 79 | ~26,400 |
+| **FlatScan source** | 77 | ~26,300 |
 | **Tests** | 42 | ~7,500 |
 | **Vendored disassembler** (`internal/x86asm`) | 8 | ~23,000 |
 

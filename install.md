@@ -36,6 +36,8 @@ This guide covers building, verifying, cross-compiling, and setting up a safe an
 
 > **FlatScan builds offline with an installed Go toolchain.** The pure-Go disassembler from `golang.org/x/arch` is checked into `source go/internal/x86asm`; `go build` does not download it and does not require cgo or native libraries.
 
+> **Use a current Go release for binaries you share.** Go 1.25 is the oldest version that compiles FlatScan, but its first release has known standard-library vulnerabilities.
+
 ---
 
 ## Build
@@ -194,7 +196,7 @@ Being precise about what is *measured* versus what is *supported*:
 
 | Platform | Status |
 |----------|--------|
-| **Fedora Linux 45** (x86_64, kernel 7.3.9, Go 1.27.5) | Verified 2026-12-23: build, `go vet`, `gofmt`, full test suite, race detector and browser tests pass. `golangci-lint` and `govulncheck` run in CI and were last clean locally on 2026-08-13 |
+| **Fedora Linux 45** (x86_64, kernel 7.3.9, Go 1.27.5) | Verified 2026-12-23: build, `go vet`, `gofmt`, full test suite, race detector and browser tests pass. `golangci-lint` 2.16.0 (0 issues), `govulncheck` (no findings) |
 | **Ubuntu** (`ubuntu-latest`) | Build and test matrix entry |
 | **macOS** (`macos-latest`) | Build and test matrix entry |
 | **Windows** (`windows-latest`) | Build and test matrix entry; has partial `--external-tools` support |
@@ -366,7 +368,6 @@ graph TD
 ├── security.md
 ├── roadmap.md
 ├── USECASE.md
-├── AGENTS.md                   # Instructions for coding agents
 ├── RULE_REGRESSION.md          # Rule and scoring regression tests
 ├── QC_REPORT.md
 ├── flatscan_qa_report.md

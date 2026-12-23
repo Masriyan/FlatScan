@@ -110,6 +110,12 @@ that depends on a score. Office documents and most JavaScript malware remain lar
 - The HTML report's copy button corrupted Windows paths.
 - Large text files scan about ten times faster (12 MB in quick mode: about 10 s to 1 s on the test machine).
 
+**CI**
+
+- Lint uses golangci-lint 2, and lint and `govulncheck` run on the current Go release.
+- Fuzz targets run again: `-fuzz` was given more than one package.
+- Two tests that failed only on Windows are fixed, and unused memory-mapping code is removed.
+
 **Documentation**
 
 - All documents were checked against the code. The report pack guide moved to
