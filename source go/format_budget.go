@@ -101,7 +101,7 @@ func (b *formatBudget) chargeDecode(data []byte) bool {
 }
 
 func (b *formatBudget) readEntry(file *zip.File, maxBytes int64) ([]byte, error) {
-	if file.UncompressedSize64 > uint64(maxBytes) {
+	if file.UncompressedSize64 > uint64(maxBytes) { //nolint:gosec // G115: callers pass a positive limit
 		return nil, fmt.Errorf("ZIP per-entry byte limit reached")
 	}
 	if b.decompressed <= 0 || file.UncompressedSize64 >= uint64(b.decompressed) {
@@ -111,11 +111,11 @@ func (b *formatBudget) readEntry(file *zip.File, maxBytes int64) ([]byte, error)
 	if err != nil {
 		return nil, err
 	}
-	defer handle.Close()
+	defer handle.Close() //nolint:errcheck // read-only handle: Close discards nothing
 	limit := minInt64(maxBytes+1, b.decompressed)
 	// Charge reads even on failure. archive/zip may return a checksum or size
 	// error without returning the bytes already produced by the decompressor.
-	reserve := minInt64(limit, int64(file.UncompressedSize64)+32*1024)
+	reserve := minInt64(limit, int64(file.UncompressedSize64)+32*1024) //nolint:gosec // G115: the size is at most maxBytes, checked above
 	data, err := io.ReadAll(io.LimitReader(handle, reserve))
 	if err != nil {
 		b.decompressed -= reserve

@@ -420,10 +420,10 @@ func parseAXMLManifest(data []byte) ([]androidManifestEvent, []string, error) {
 		chunkType := binary.LittleEndian.Uint16(data[offset : offset+2])
 		headerSize := int(binary.LittleEndian.Uint16(data[offset+2 : offset+4]))
 		rawSize := uint64(binary.LittleEndian.Uint32(data[offset+4 : offset+8]))
-		if headerSize < 8 || rawSize < uint64(headerSize) || rawSize > uint64(len(data)-offset) {
+		if headerSize < 8 || rawSize < uint64(headerSize) || rawSize > uint64(len(data)-offset) { //nolint:gosec // G115: the loop condition keeps offset below len(data)
 			return nil, nil, errors.New("invalid AXML chunk size")
 		}
-		chunkSize := int(rawSize)
+		chunkSize := int(rawSize) //nolint:gosec // G115: checked against len(data) above
 		chunk := data[offset : offset+chunkSize]
 		switch chunkType {
 		case axmlStringPoolType:
@@ -468,7 +468,7 @@ func parseAXMLStringPool(chunk []byte) ([]string, error) {
 	count := uint64(binary.LittleEndian.Uint32(chunk[8:12]))
 	flags := binary.LittleEndian.Uint32(chunk[16:20])
 	base := uint64(binary.LittleEndian.Uint32(chunk[20:24]))
-	if headerSize < 28 || headerSize > len(chunk) || base == 0 || base > uint64(len(chunk)) || count > uint64(len(chunk)-headerSize)/4 {
+	if headerSize < 28 || headerSize > len(chunk) || base == 0 || base > uint64(len(chunk)) || count > uint64(len(chunk)-headerSize)/4 { //nolint:gosec // G115: headerSize is checked against len(chunk) first
 		return nil, errors.New("invalid AXML string pool header")
 	}
 	if count > maxManifestRecords {
@@ -484,7 +484,7 @@ func parseAXMLStringPool(chunk []byte) ([]string, error) {
 		if start >= uint64(len(chunk)) {
 			return nil, errors.New("invalid AXML string offset")
 		}
-		data := chunk[int(start):]
+		data := chunk[int(start):] //nolint:gosec // G115: start is below len(chunk)
 		if utf8Pool {
 			_, n, ok := readAXMLLength8(data)
 			if !ok {
@@ -748,7 +748,7 @@ func parseDEXStrings(data []byte, limit int, budget *formatBudget) ([]string, in
 	if table > size || count > (size-table)/4 {
 		return nil, 0, true, version
 	}
-	total := int(count)
+	total := int(count) //nolint:gosec // G115: count is at most len(data)/4
 	parseLimit := min(min(total, limit), budget.dexStrings)
 	truncated := parseLimit < total
 	out := make([]string, 0, parseLimit)
@@ -759,13 +759,13 @@ func parseDEXStrings(data []byte, limit int, budget *formatBudget) ([]string, in
 		}
 		budget.dexStrings--
 		budget.decode -= 4
-		pos := int(table) + i*4
+		pos := int(table) + i*4 //nolint:gosec // G115: table is at most len(data)
 		start := uint64(binary.LittleEndian.Uint32(data[pos : pos+4]))
 		if start >= size {
 			truncated = true
 			continue
 		}
-		remaining := data[int(start):]
+		remaining := data[int(start):] //nolint:gosec // G115: start is below len(data)
 		window := remaining[:minInt64(minInt64(int64(len(remaining)), maxDEXStringBytes), budget.decode)]
 		_, prefix, ok := readULEB128(window)
 		if !ok {

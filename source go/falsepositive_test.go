@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -330,6 +331,9 @@ func TestFalsePositiveGuardOwnBinary(t *testing.T) {
 	}
 
 	bin := filepath.Join(t.TempDir(), "flatscan-selftest")
+	if runtime.GOOS == "windows" {
+		bin += ".exe"
+	}
 	build := exec.Command("go", "build", "-o", bin, ".")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("building self-scan target failed: %v\n%s", err, out)
