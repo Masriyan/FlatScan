@@ -50,9 +50,14 @@ quarantine/
 
 # Working/audit documents, not part of the project source
 prompt.md
+Docs/FlatScan Audit Summary.md
+Docs/audit-comparison-notes.md
+Docs/audit-engine-notes.md
+Docs/audit-web-notes.md
 
 # Local/editor files
 .codex
+node_modules/
 .DS_Store
 Thumbs.db
 .idea/
@@ -67,8 +72,9 @@ tools/
 
 # Tracked on purpose: the single published reference report pack and its guide.
 # These negations must stay last so the extension rules above do not re-ignore
-# the files inside the pack. See reports/README.md.
-!reports/README.md
+# the files inside the pack. See reports/vidar.exe.pack/README.md.
 !reports/vidar.exe.pack/
 !reports/vidar.exe.pack/**
 reports/vidar.exe.pack.zip
+# A zipped copy of the same ten files.
+reports/vidar.exe.pack/*.zip
