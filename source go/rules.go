@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 type flatRulePack struct {
@@ -59,6 +60,7 @@ func ApplyRulePacksWithCorpus(result *ScanResult, stringsFound []ExtractedString
 			continue
 		}
 		summary.Name = pack.Name
+		summary.Warnings = append(summary.Warnings, validateRules(pack.Rules)...)
 		summary.RulesLoaded = len(pack.Rules)
 		for _, rule := range pack.Rules {
 			matched, evidence := matchFlatRule(rule, *result, corpus)
@@ -242,6 +244,62 @@ func parseTextRulePack(text, path string) (flatRulePack, []string, error) {
 	return pack, warnings, nil
 }
 
+// rulePatterns caches compiled rule expressions, nil for one that does not
+// compile. A batch run otherwise recompiled every pattern for every file.
+var rulePatterns sync.Map
+
+func compileRulePattern(pattern string) *regexp.Regexp {
+	if cached, ok := rulePatterns.Load(pattern); ok {
+		return cached.(*regexp.Regexp)
+	}
+	re, err := regexp.Compile("(?i)" + pattern)
+	if err != nil {
+		re = nil
+	}
+	rulePatterns.Store(pattern, re)
+	return re
+}
+
+// validateRules reports rules that load but cannot work as written. These were
+// silent before: a rule with a broken expression simply never fired.
+func validateRules(rules []flatRule) []string {
+	var warnings []string
+	seen := map[string]bool{}
+	for i, rule := range rules {
+		label := nonEmpty(rule.ID, nonEmpty(rule.Name, fmt.Sprintf("rule #%d", i+1)))
+		warn := func(format string, args ...any) {
+			warnings = append(warnings, label+": "+fmt.Sprintf(format, args...))
+		}
+		if rule.ID == "" {
+			warn("missing id")
+		} else if seen[rule.ID] {
+			warn("duplicate id")
+		}
+		seen[rule.ID] = true
+		if rule.Severity != "" && severityRank(rule.Severity) == 0 {
+			warn("unknown severity %q (use Critical, High, Medium, Low or Info)", rule.Severity)
+		}
+		if rule.Score < 0 || rule.Score > 100 {
+			warn("score %d is outside 0-100", rule.Score)
+		}
+		for _, pattern := range rule.RegexAny {
+			if compileRulePattern(pattern) == nil {
+				warn("regex_any pattern %q does not compile and is ignored", pattern)
+			}
+		}
+		conditions := len(rule.StringsAny) + len(rule.StringsAll) + len(rule.RegexAny) + len(rule.FunctionsAny) +
+			len(rule.DomainsAny) + len(rule.URLsAny) + len(rule.SHA256Any)
+		if conditions == 0 && rule.MinEntropy <= 0 && rule.MaxEntropy <= 0 {
+			if len(rule.FileTypes) > 0 {
+				warn("has no conditions and fires on every file of its file_types")
+			} else {
+				warn("has no conditions and can never fire")
+			}
+		}
+	}
+	return warnings
+}
+
 func matchFlatRule(rule flatRule, result ScanResult, corpus string) (bool, []string) {
 	var evidence []string
 	if len(rule.FileTypes) > 0 && !containsAnyFold(result.FileType, rule.FileTypes) {
@@ -281,9 +339,9 @@ func matchFlatRule(rule flatRule, result ScanResult, corpus string) (bool, []str
 	if len(rule.RegexAny) > 0 {
 		matchedRegex := ""
 		for _, pattern := range rule.RegexAny {
-			re, err := regexp.Compile("(?i)" + pattern)
-			if err != nil {
-				continue
+			re := compileRulePattern(pattern)
+			if re == nil {
+				continue // reported by validateRules when the pack was loaded
 			}
 			if re.MatchString(corpus) {
 				matchedRegex = pattern
@@ -303,7 +361,7 @@ func matchFlatRule(rule flatRule, result ScanResult, corpus string) (bool, []str
 		}
 	}
 	if len(rule.DomainsAny) > 0 {
-		if matched := firstMatchingValueFold(result.IOCs.Domains, rule.DomainsAny); matched == "" {
+		if matched := firstMatchingDomain(result.IOCs.Domains, rule.DomainsAny); matched == "" {
 			return false, nil
 		} else {
 			evidence = append(evidence, "domain="+matched)
@@ -360,6 +418,19 @@ func firstMatchingFunction(functions []FunctionHit, needles []string) string {
 		for _, needle := range needles {
 			if strings.Contains(value, strings.ToLower(needle)) {
 				return fn.Name
+			}
+		}
+	}
+	return ""
+}
+
+func firstMatchingDomain(values, needles []string) string {
+	for _, value := range values {
+		lower := strings.ToLower(strings.TrimSuffix(value, "."))
+		for _, needle := range needles {
+			n := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(needle), "."))
+			if n != "" && (lower == n || strings.HasSuffix(lower, "."+n)) {
+				return value
 			}
 		}
 	}

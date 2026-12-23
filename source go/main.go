@@ -106,13 +106,15 @@ type Config struct {
 }
 
 func main() {
-	// Ctrl-C and SIGTERM cancel this context. The long-running modes (web,
-	// watch) select on it so they can shut down cleanly and remove the temp
-	// directories holding uploaded samples. A single scan is not itself
-	// cancellable mid-pipeline — that would mean threading a context through
-	// every analysis stage — so interrupting one still abandons it.
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
+	// Ctrl-C and SIGTERM cancel this context. Only the long-running modes (web,
+	// watch) register it: they select on it so they can shut down cleanly and
+	// remove the temp directories holding uploaded samples. Registering it for
+	// every mode swallowed the signal everywhere else — a single scan, batch or
+	// shell is not cancellable mid-pipeline, so Ctrl-C did nothing until the
+	// scan finished. Those modes keep the default: the signal ends the process.
+	signalContext := func() (context.Context, context.CancelFunc) {
+		return signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	}
 
 	cfg, err := parseFlags(os.Args[1:])
 	if err != nil {
@@ -151,6 +153,8 @@ func main() {
 	}
 
 	if cfg.WebMode {
+		ctx, stop := signalContext()
+		defer stop()
 		if err := RunWebServer(ctx, cfg); err != nil {
 			fmt.Fprintln(os.Stderr, "web server failed:", err)
 			os.Exit(1)
@@ -159,6 +163,8 @@ func main() {
 	}
 
 	if cfg.DirPath != "" && cfg.WatchMode {
+		ctx, stop := signalContext()
+		defer stop()
 		if err := RunWatchMode(ctx, cfg); err != nil {
 			fmt.Fprintln(os.Stderr, "error:", err)
 			os.Exit(1)
@@ -200,6 +206,10 @@ func main() {
 		os.Exit(0)
 	}
 
+	if shouldPrintQuietVerdict(cfg) {
+		fmt.Println(quietVerdictLine(result))
+	}
+
 	if !cfg.Quiet {
 		PrintPostScanHints(result, cfg, os.Stdout)
 	}
@@ -223,6 +233,18 @@ func main() {
 // could only restate it in an empty if-branch that asserted nothing.
 func shouldPrintTextReport(cfg Config) bool {
 	return cfg.JSONPath != "-" && cfg.OutputFormat == "text" && !cfg.CI && !cfg.Quiet
+}
+
+// shouldPrintQuietVerdict reports whether --quiet owes stdout its one verdict
+// line. CI mode prints its own line to stderr, and a machine format on stdout
+// must not have a human line mixed into it.
+func shouldPrintQuietVerdict(cfg Config) bool {
+	return cfg.Quiet && !cfg.CI && cfg.OutputFormat == "text" && cfg.JSONPath != "-"
+}
+
+func quietVerdictLine(result ScanResult) string {
+	return fmt.Sprintf("%s score=%d file=%s sha256=%s",
+		result.Verdict, result.RiskScore, result.FileName, result.Hashes.SHA256)
 }
 
 func RunConfiguredScan(cfg Config) (result ScanResult, err error) {
@@ -466,6 +488,12 @@ func parseFlags(args []string) (Config, error) {
 	if err := fs.Parse(args); err != nil {
 		return cfg, err
 	}
+	// The flag package stops at the first positional argument and leaves the
+	// rest unparsed, so `-f a.exe b.exe -q` would silently drop -q (and a
+	// trailing `--json -` would turn into plain text on stdout).
+	if fs.NArg() > 0 {
+		return cfg, fmt.Errorf("unexpected argument %q — flags after it were not read; pass the file with -f <file> (one file per run, or --dir for many)", fs.Arg(0))
+	}
 
 	if *helpLong || *helpShort {
 		// Explicit --help/-h: help is the requested output, so it goes to
@@ -546,7 +574,10 @@ func parseFlags(args []string) (Config, error) {
 		if cfg.Interactive || cfg.CommandShell || cfg.WebMode {
 			return cfg, nil
 		}
-		return cfg, errors.New("no target specified — use -f <file> or --dir <directory>")
+		return cfg, errors.New("no target specified — use -f <file>, --dir <directory>, or --web for the browser GUI")
+	}
+	if cfg.FilePath != "" && cfg.DirPath != "" {
+		return cfg, errors.New("-f and --dir cannot be combined; scan one file with -f or a directory with --dir")
 	}
 	if cfg.WatchMode && cfg.DirPath == "" {
 		return cfg, errors.New("--watch requires --dir")
@@ -645,11 +676,16 @@ func printGroupedHelp(w io.Writer) {
 	line(fmt.Sprintf("FlatScan %s — static malicious file scanner", version))
 	line("")
 	line(head("USAGE"))
-	line(fmt.Sprintf("  flatscan %s                     %s", flag_("-f <file> [options]"), note("scan a single file")))
-	line(fmt.Sprintf("  flatscan %s              %s", flag_("--dir <dir> [-m deep]"), note("batch scan directory")))
-	line(fmt.Sprintf("  flatscan %s  %s", flag_("--dir <dir> --watch [-m deep]"), note("watch & auto-scan new files")))
-	line(fmt.Sprintf("  flatscan %s                        %s", flag_("--interactive"), note("guided wizard mode")))
-	line(fmt.Sprintf("  flatscan %s                             %s", flag_("--shell"), note("manual command shell")))
+	// Pad before coloring: the ANSI codes would otherwise count toward the width.
+	usage := func(args, desc string) {
+		line(fmt.Sprintf("  flatscan %s  %s", flag_(fmt.Sprintf("%-29s", args)), note(desc)))
+	}
+	usage("-f <file> [options]", "scan a single file")
+	usage("--dir <dir> [-m deep]", "batch scan directory")
+	usage("--dir <dir> --watch [-m deep]", "watch & auto-scan new files")
+	usage("--interactive", "guided wizard mode")
+	usage("--shell", "manual command shell")
+	usage("--web [--web-port <n>]", "local web GUI in your browser")
 	line("")
 	line(head("SCAN TARGET"))
 	line(fmt.Sprintf("  %s  %s  file to scan", flag_("-f, --file <path>"), val("           ")))
@@ -714,6 +750,7 @@ func printGroupedHelp(w io.Writer) {
 	line(note("Examples:"))
 	line(`  flatscan -f sample.bin -m deep --pdf report.pdf --html report.html`)
 	line(`  flatscan --dir ./inbox -m deep --report-pack ./out`)
+	line(`  flatscan --web --web-port 8080        # then open http://localhost:8080`)
 	line(`  flatscan --completion bash >> ~/.bashrc`)
 }
 

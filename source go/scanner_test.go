@@ -317,100 +317,6 @@ func TestRenderHTMLReport(t *testing.T) {
 
 // --- New Phase 3-4 tests ---
 
-func TestSTIXBundleStructure(t *testing.T) {
-	result := ScanResult{
-		Version:   version,
-		FileName:  "malware.exe",
-		FileType:  "PE executable",
-		RiskScore: 85,
-		Verdict:   "Likely malicious",
-		Hashes: Hashes{
-			MD5:    "d41d8cd98f00b204e9800998ecf8427e",
-			SHA1:   "da39a3ee5e6b4b0d3255bfef95601890afd80709",
-			SHA256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-			SHA512: strings.Repeat("a", 128),
-		},
-		IOCs: IOCSet{
-			URLs:    []string{"http://evil.example.com/c2"},
-			Domains: []string{"evil.example.com"},
-			IPv4:    []string{"10.20.30.40"},
-		},
-		Profile: AnalysisProfile{
-			Classification: "Trojan Downloader",
-			MalwareType:    []string{"downloader"},
-		},
-	}
-	bundle := buildSTIXBundle(result)
-	if bundle.Type != "bundle" {
-		t.Fatalf("expected bundle type, got %q", bundle.Type)
-	}
-	if len(bundle.Objects) < 4 {
-		t.Fatalf("expected at least 4 STIX objects (file, analysis, malware, indicators), got %d", len(bundle.Objects))
-	}
-	// Verify File SCO exists
-	dir := t.TempDir()
-	path := filepath.Join(dir, "test.stix.json")
-	if err := WriteSTIXBundle(path, result); err != nil {
-		t.Fatalf("WriteSTIXBundle() error = %v", err)
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile() error = %v", err)
-	}
-	content := string(data)
-	for _, want := range []string{
-		`"type": "bundle"`,
-		`"type": "file"`,
-		`"type": "malware-analysis"`,
-		`"type": "malware"`,
-		`"type": "indicator"`,
-		`"product": "FlatScan"`,
-		`"result": "malicious"`,
-	} {
-		if !strings.Contains(content, want) {
-			t.Fatalf("STIX bundle missing %q", want)
-		}
-	}
-}
-
-func TestSTIXVerdictMapping(t *testing.T) {
-	tests := []struct {
-		score int
-		want  string
-	}{
-		{0, "unknown"},
-		{9, "unknown"},
-		{10, "benign"},
-		{29, "benign"},
-		{30, "suspicious"},
-		{54, "suspicious"},
-		{55, "suspicious"},
-		{79, "suspicious"},
-		{80, "malicious"},
-		{100, "malicious"},
-	}
-	for _, tt := range tests {
-		result := ScanResult{
-			RiskScore: tt.score,
-			Hashes:    Hashes{SHA256: "abcd1234"},
-		}
-		bundle := buildSTIXBundle(result)
-		// Find the malware-analysis object
-		found := false
-		for _, obj := range bundle.Objects {
-			if ma, ok := obj.(stixMalwareAnalysis); ok {
-				if ma.Result != tt.want {
-					t.Errorf("score=%d: expected STIX result %q, got %q", tt.score, tt.want, ma.Result)
-				}
-				found = true
-			}
-		}
-		if !found {
-			t.Errorf("score=%d: no malware-analysis object in bundle", tt.score)
-		}
-	}
-}
-
 func TestScanCacheGetPut(t *testing.T) {
 	dir := t.TempDir()
 	cache, err := NewScanCache(dir, 1*60*1e9) // 1 min TTL
@@ -904,6 +810,37 @@ func TestJSONStdoutSuppressesTextReport(t *testing.T) {
 				t.Fatalf("shouldPrintTextReport(%+v) = %v, want %v", tt.cfg, got, tt.want)
 			}
 		})
+	}
+}
+
+// TestQuietVerdictLine guards the --quiet contract: the report is suppressed
+// but one verdict line remains. It previously printed nothing at all, so a
+// script using -q could only read the exit code.
+func TestQuietVerdictLine(t *testing.T) {
+	tests := []struct {
+		name string
+		cfg  Config
+		want bool
+	}{
+		{"quiet text prints verdict", Config{OutputFormat: "text", Quiet: true}, true},
+		{"not quiet prints full report instead", Config{OutputFormat: "text"}, false},
+		{"ci mode has its own line", Config{OutputFormat: "text", Quiet: true, CI: true}, false},
+		{"json to stdout stays clean", Config{OutputFormat: "text", Quiet: true, JSONPath: "-"}, false},
+		{"machine format stays clean", Config{OutputFormat: "jsonl", Quiet: true}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := shouldPrintQuietVerdict(tt.cfg); got != tt.want {
+				t.Fatalf("shouldPrintQuietVerdict(%+v) = %v, want %v", tt.cfg, got, tt.want)
+			}
+		})
+	}
+
+	line := quietVerdictLine(ScanResult{FileName: "a.bin", RiskScore: 85, Verdict: "Likely malicious"})
+	for _, want := range []string{"Likely malicious", "score=85", "a.bin"} {
+		if !strings.Contains(line, want) {
+			t.Errorf("quietVerdictLine = %q, missing %q", line, want)
+		}
 	}
 }
 

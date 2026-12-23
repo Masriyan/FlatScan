@@ -1,14 +1,7 @@
 package main
 
 import (
-	"bytes"
-	"crypto/md5"
-	"crypto/sha1"
-	"crypto/sha256"
-	"crypto/sha512"
-	"encoding/hex"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -58,13 +51,13 @@ func appendPlugin(result *ScanResult, plugin PluginResult) {
 func ScanFile(cfg Config, progress *Progress) (ScanResult, error) {
 	progress.Set(1, "initializing scanner")
 
-	stat, err := os.Stat(cfg.FilePath)
+	progress.Set(3, "reading and hashing file")
+	snapshot, err := captureScanSnapshot(cfg.FilePath, maxScanInputBytes, cfg.MaxAnalyzeBytes, progress)
 	if err != nil {
 		return ScanResult{}, err
 	}
-	if stat.IsDir() {
-		return ScanResult{}, fmt.Errorf("%s is a directory, expected a file", cfg.FilePath)
-	}
+	defer snapshot.close()
+	data := snapshot.data
 
 	result := ScanResult{
 		Tool:     "FlatScan",
@@ -72,7 +65,7 @@ func ScanFile(cfg Config, progress *Progress) (ScanResult, error) {
 		Mode:     cfg.Mode,
 		Target:   cfg.FilePath,
 		FileName: filepath.Base(cfg.FilePath),
-		Size:     stat.Size(),
+		Size:     snapshot.size,
 	}
 
 	// Drop the finding dedup index when the scan ends, however it ends. Without
@@ -87,32 +80,10 @@ func ScanFile(cfg Config, progress *Progress) (ScanResult, error) {
 	debugf := logger.AsDebugLogger()
 	debugf("scan started at %s", time.Now().UTC().Format(time.RFC3339))
 
-	progress.Set(3, "reading and hashing file")
-
-	// For large files, try memory-mapped I/O for zero-copy access.
-	// Falls back to buffered read on failure or unsupported platforms.
-	var data []byte
-	var hashes Hashes
-	var truncated bool
-
-	if stat.Size() >= mmapThreshold {
-		data, hashes, truncated, err = readSampleMmap(cfg.FilePath, stat.Size(), cfg.MaxAnalyzeBytes, progress)
-		if err != nil {
-			debugf("mmap failed, falling back to buffered read: %v", err)
-			data, hashes, truncated, err = readSampleAndHashes(cfg.FilePath, stat.Size(), cfg.MaxAnalyzeBytes, progress)
-		} else {
-			debugf("using mmap for %s (%s)", cfg.FilePath, formatBytes(stat.Size()))
-		}
-	} else {
-		data, hashes, truncated, err = readSampleAndHashes(cfg.FilePath, stat.Size(), cfg.MaxAnalyzeBytes, progress)
-	}
-	if err != nil {
-		return ScanResult{}, err
-	}
-	result.Hashes = hashes
+	result.Hashes = snapshot.hashes
 	result.AnalyzedBytes = int64(len(data))
-	result.TruncatedAnalysis = truncated
-	debugf("retained %d bytes for analysis; truncated=%v", len(data), truncated)
+	result.TruncatedAnalysis = result.AnalyzedBytes < result.Size
+	debugf("retained %d bytes for analysis; truncated=%v", len(data), result.TruncatedAnalysis)
 
 	progress.Set(18, "identifying file type")
 	result.MIMEHint = http.DetectContentType(firstN(data, defaultMIMESniffBytes))
@@ -142,7 +113,8 @@ func ScanFile(cfg Config, progress *Progress) (ScanResult, error) {
 	for _, artifact := range result.DecodedArtifacts {
 		MergeIOCSet(&result.IOCs, artifact.IOCs)
 	}
-	debugf("decoded artifacts: %d", len(result.DecodedArtifacts))
+	xorStrings := AnalyzeXORStrings(&result, data, cfg)
+	debugf("decoded artifacts: %d; xor-hidden strings: %d", len(result.DecodedArtifacts), len(xorStrings))
 	ApplyIOCTriage(&result, cfg, debugf)
 
 	// Build corpus once and share it across all pattern-matching stages.
@@ -163,8 +135,8 @@ func ScanFile(cfg Config, progress *Progress) (ScanResult, error) {
 	// entries. The previous design ran all four stages concurrently, which
 	// both raced on those shared fields and yielded nondeterministic results
 	// when format analysis had not yet populated them.
-	if err := AnalyzeFormats(&result, cfg, data, debugf); err != nil {
-		AddFinding(&result, "Low", "Format", "Format-specific parser error", err.Error(), 2, 0)
+	if err := analyzeFormats(&result, cfg, data, snapshot, snapshot.size, newFormatBudget(), debugf); err != nil {
+		addFormatCoverage(&result, err.Error())
 		debugf("format parser error: %v", err)
 	}
 
@@ -203,7 +175,7 @@ func ScanFile(cfg Config, progress *Progress) (ScanResult, error) {
 	// whatever structured payload emerges, building a provenance-tagged payload
 	// tree. Pure data transformation — the sample is never executed. Gated to
 	// standard/deep; runs after carving so it can reuse the carved bytes.
-	ResolvePayloads(&result, data, extracted, cfg, debugf)
+	resolvePayloads(&result, data, extracted, xorStrings, cfg, debugf)
 
 	// Crypto/config extraction reads result.IOCs, including the PE-hash IOCs
 	// added by PromoteCarvedPayloadIOCs above, so it runs after the parallel
@@ -228,7 +200,9 @@ func ScanFile(cfg Config, progress *Progress) (ScanResult, error) {
 
 	// Sequential group: stages that depend on format analysis results
 	// or modify shared IOC state.
-	RunExternalToolIntegrations(&result, cfg, debugf)
+	toolCfg := cfg
+	toolCfg.FilePath = snapshot.Name()
+	RunExternalToolIntegrations(&result, toolCfg, debugf)
 	ApplyRulePacksWithCorpus(&result, extracted, cfg, debugf, corpus)
 	ApplyIOCTriage(&result, cfg, debugf)
 	ClassifyMalwareFamiliesWithCorpus(&result, extracted, corpus)
@@ -237,7 +211,7 @@ func ScanFile(cfg Config, progress *Progress) (ScanResult, error) {
 	// Recover structured operator config (C2/mutex/token/webhook/campaign), then
 	// enrich against the optional offline threat-intel database. Both run after
 	// family classification + IOC triage so they reuse the final IOC set.
-	ExtractMalwareConfig(&result, corpus)
+	ExtractMalwareConfig(&result, configSourceText(extracted, result.DecodedArtifacts))
 	if records, skipped, err := loadIntelDB(cfg.IntelDBPath); err != nil {
 		// Warn on stderr, not just the debug log: a failed intel load means
 		// enrichment silently did not happen, and the analyst would otherwise
@@ -258,7 +232,9 @@ func ScanFile(cfg Config, progress *Progress) (ScanResult, error) {
 
 	progress.Set(92, "detecting behavioral chains and packers")
 	DetectAPIChains(&result)
+	DetectNativeThreats(&result, corpus)
 	DetectPackers(&result, data)
+	AssessPEStructure(&result)
 
 	progress.Set(94, "finalizing score")
 	if result.TruncatedAnalysis {
@@ -284,64 +260,6 @@ func ScanFile(cfg Config, progress *Progress) (ScanResult, error) {
 
 	progress.Set(100, "complete")
 	return result, nil
-}
-
-func readSampleAndHashes(path string, size int64, maxAnalyzeBytes int64, progress *Progress) ([]byte, Hashes, bool, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, Hashes{}, false, err
-	}
-	defer f.Close() //nolint:errcheck // read-only handle: Close discards nothing
-
-	md5h := md5.New()
-	sha1h := sha1.New()
-	sha256h := sha256.New()
-	sha512h := sha512.New()
-	hashWriter := io.MultiWriter(md5h, sha1h, sha256h, sha512h)
-
-	var sample bytes.Buffer
-	if initialCap := minInt64(size, maxAnalyzeBytes); initialCap > 0 && initialCap < int64(int(^uint(0)>>1)) {
-		sample.Grow(int(initialCap))
-	}
-
-	buf := make([]byte, defaultReadBufSize)
-	var readTotal int64
-	for {
-		n, readErr := f.Read(buf)
-		if n > 0 {
-			chunk := buf[:n]
-			if _, err := hashWriter.Write(chunk); err != nil {
-				return nil, Hashes{}, false, err
-			}
-			if int64(sample.Len()) < maxAnalyzeBytes {
-				remaining := maxAnalyzeBytes - int64(sample.Len())
-				toWrite := int64(n)
-				if toWrite > remaining {
-					toWrite = remaining
-				}
-				sample.Write(chunk[:toWrite])
-			}
-			readTotal += int64(n)
-			if size > 0 {
-				pct := 3 + int((float64(readTotal)/float64(size))*13.0)
-				progress.Set(pct, "reading and hashing file")
-			}
-		}
-		if readErr == io.EOF {
-			break
-		}
-		if readErr != nil {
-			return nil, Hashes{}, false, readErr
-		}
-	}
-
-	hashes := Hashes{
-		MD5:    hex.EncodeToString(md5h.Sum(nil)),
-		SHA1:   hex.EncodeToString(sha1h.Sum(nil)),
-		SHA256: hex.EncodeToString(sha256h.Sum(nil)),
-		SHA512: hex.EncodeToString(sha512h.Sum(nil)),
-	}
-	return sample.Bytes(), hashes, size > maxAnalyzeBytes, nil
 }
 
 func stringLimitForMode(mode string) int {
@@ -470,6 +388,10 @@ func releaseFindingIndex(result *ScanResult) {
 }
 
 func FinalizeRisk(result *ScanResult) {
+	result.ScoreBreakdown = nil
+	if result.BenignContext != nil {
+		result.BenignContext.OriginalScore = 0
+	}
 	sort.SliceStable(result.Findings, func(i, j int) bool {
 		ri := severityRank(result.Findings[i].Severity)
 		rj := severityRank(result.Findings[j].Severity)
@@ -479,9 +401,14 @@ func FinalizeRisk(result *ScanResult) {
 		return ri > rj
 	})
 
+	assignScoreGroups(result.Findings)
+
 	score := 0
 	breakdown := make(map[string]int)
 	for _, finding := range result.Findings {
+		if finding.ScoreSuperseded {
+			continue
+		}
 		score += finding.Score
 		if finding.Score > 0 && finding.Category != "" {
 			breakdown[finding.Category] += finding.Score
@@ -493,7 +420,8 @@ func FinalizeRisk(result *ScanResult) {
 	// A recognized detection/analysis artifact carries indicator strings as
 	// data, not behavior. Cap its aggregate score so the verdict reads as a
 	// reference catalog rather than a live threat; the raw breakdown and
-	// findings are preserved for transparency.
+	// findings are preserved for transparency. The cap depends on whether the
+	// file can execute: see researchArtifactCap.
 	if result.BenignContext != nil && score > result.BenignContext.ScoreCap {
 		result.BenignContext.OriginalScore = score
 		score = result.BenignContext.ScoreCap
@@ -515,7 +443,11 @@ func FinalizeRisk(result *ScanResult) {
 		result.Verdict = "No strong indicators"
 	}
 	if result.BenignContext != nil {
-		result.Verdict += " (likely security tool or signature/analysis artifact)"
+		if result.BenignContext.ScoreCap > researchArtifactScoreCap {
+			result.Verdict += " (contradicting evidence: possible security tool or signature set, manual review required)"
+		} else {
+			result.Verdict += " (likely security tool or signature/analysis artifact)"
+		}
 	}
 }
 

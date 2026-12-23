@@ -2,6 +2,7 @@ package main
 
 import (
 	"net"
+	"net/url"
 	"regexp"
 	"sort"
 	"strings"
@@ -10,15 +11,15 @@ import (
 var (
 	urlRe       = regexp.MustCompile(`(?i)\b(?:https?|hxxps?|ftp)://[^\s"'<>]+`)
 	emailRe     = regexp.MustCompile(`(?i)\b[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}\b`)
-	domainRe    = regexp.MustCompile(`(?i)\b(?:[a-z0-9](?:[a-z0-9\-]{0,61}[a-z0-9])?\.)+(?:com|net|org|io|co|ru|cn|xyz|top|biz|info|online|site|club|me|dev|app|gov|edu|mil|uk|de|jp|kr|br|in|ir|tr|id|vn|pl|fr|it|es|nl|se|no|fi|ua|su|pw|cc|tk|local)\b`)
+	domainRe    = regexp.MustCompile(`(?i)\b(?:[a-z0-9](?:[a-z0-9\-]{0,61}[a-z0-9])?\.)+(?:com|net|org|io|co|ru|cn|xyz|top|biz|info|online|site|club|me|dev|app|gov|edu|mil|uk|de|jp|kr|br|in|ir|tr|id|vn|pl|fr|it|es|nl|se|no|fi|ua|su|pw|cc|tk|local|onion|shop|icu|cyou|sbs|cfd|bond|quest|monster|lol|buzz|vip|ga|gq|eu|cz|hu|ro|gr|kz|hk|tw|sg|za|mx|au|ca)\b`)
 	ipv4Re      = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}\b`)
-	ipv6Re      = regexp.MustCompile(`(?i)\b(?:[a-f0-9]{1,4}:){2,7}[a-f0-9]{1,4}\b`)
+	ipv6Re      = regexp.MustCompile(`(?i)[a-f0-9:]*::?[a-f0-9:]*[a-f0-9]`)
 	md5Re       = regexp.MustCompile(`(?i)\b[a-f0-9]{32}\b`)
 	sha1Re      = regexp.MustCompile(`(?i)\b[a-f0-9]{40}\b`)
 	sha256Re    = regexp.MustCompile(`(?i)\b[a-f0-9]{64}\b`)
 	sha512Re    = regexp.MustCompile(`(?i)\b[a-f0-9]{128}\b`)
 	cveRe       = regexp.MustCompile(`(?i)\bCVE-\d{4}-\d{4,7}\b`)
-	registryRe  = regexp.MustCompile(`(?i)\b(?:HKLM|HKCU|HKCR|HKU|HKCC|HKEY_LOCAL_MACHINE|HKEY_CURRENT_USER|HKEY_CLASSES_ROOT|HKEY_USERS|HKEY_CURRENT_CONFIG)\\[^\s"'<>]{3,}`)
+	registryRe  = regexp.MustCompile(`(?i)\b(?:HKLM|HKCU|HKCR|HKU|HKCC|HKEY_LOCAL_MACHINE|HKEY_CURRENT_USER|HKEY_CLASSES_ROOT|HKEY_USERS|HKEY_CURRENT_CONFIG):?\\[^\s"'<>]{3,}`)
 	winPathRe   = regexp.MustCompile(`(?i)\b[A-Z]:\\[^\s"'<>|]{3,}`)
 	unixPathRe  = regexp.MustCompile(`\B/(?:tmp|var|etc|home|usr|bin|sbin|dev|proc|run|opt|lib|root)/[^\s"'<>]{2,}`)
 	mutexRe     = regexp.MustCompile(`(?i)(?:Global|Local)\\[A-Za-z0-9_\-\.]{4,64}`)
@@ -26,6 +27,7 @@ var (
 	ethWalletRe = regexp.MustCompile(`\b0x[0-9a-fA-F]{40}\b`)
 	xmrWalletRe = regexp.MustCompile(`\b4[0-9AB][1-9A-HJ-NP-Za-km-z]{93}\b`)
 	btcWalletRe = regexp.MustCompile(`\b[13][a-km-zA-HJ-NP-Z1-9]{25,34}\b`)
+	btcBech32Re = regexp.MustCompile(`(?i)\bbc1[a-z0-9]{11,71}\b`)
 )
 
 func ExtractIOCsFromStrings(stringsFound []ExtractedString) IOCSet {
@@ -79,28 +81,149 @@ func iocStringFields(set *IOCSet) []*[]string {
 	}
 }
 
+// iocShape summarizes, from one cheap pass, which indicator types text could
+// contain at all. Most strings in a file contain none, and running nineteen
+// regular expressions over each of them dominated the time of a scan.
+type iocShape struct {
+	dot, slash, colons, at, backslash, dash, digit bool
+	longestWord                                    int
+}
+
+func shapeOf(text string) iocShape {
+	var s iocShape
+	word, colons := 0, 0
+	for i := 0; i < len(text); i++ {
+		c := text[i]
+		switch {
+		case c >= '0' && c <= '9':
+			s.digit = true
+			word++
+			s.longestWord = max(s.longestWord, word)
+			continue
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c == '_':
+			word++
+			s.longestWord = max(s.longestWord, word)
+			continue
+		case c == '.':
+			s.dot = true
+		case c == '/':
+			s.slash = true
+		case c == ':':
+			colons++
+		case c == '@':
+			s.at = true
+		case c == '\\':
+			s.backslash = true
+		case c == '-':
+			s.dash = true
+		}
+		word = 0
+	}
+	s.colons = colons >= 2
+	return s
+}
+
 func ExtractIOCs(text string) IOCSet {
+	// No indicator spans a line break, so long multi-line text is processed per
+	// line: the shape test can then skip the lines that hold nothing.
+	if len(text) > 4096 && strings.IndexByte(text, '\n') >= 0 {
+		lines := strings.Split(text, "\n")
+		items := make([]ExtractedString, len(lines))
+		for i, line := range lines {
+			items[i].Value = line
+		}
+		return ExtractIOCsFromStrings(items)
+	}
+
 	var out IOCSet
-	addMatches(&out.URLs, urlRe.FindAllString(text, -1), normalizeURL)
-	addMatches(&out.Emails, emailRe.FindAllString(text, -1), normalizeLower)
-	addMatches(&out.Domains, domainRe.FindAllString(text, -1), normalizeDomain)
-	addMatches(&out.IPv4, ipv4Re.FindAllString(text, -1), normalizeIPv4)
-	addMatches(&out.IPv6, ipv6Re.FindAllString(text, -1), normalizeIPv6)
-	addMatches(&out.SHA512, sha512Re.FindAllString(text, -1), normalizeLower)
-	addMatches(&out.SHA256, sha256Re.FindAllString(text, -1), normalizeLower)
-	addMatches(&out.SHA1, sha1Re.FindAllString(text, -1), normalizeLower)
-	addMatches(&out.MD5, md5Re.FindAllString(text, -1), normalizeLower)
-	addMatches(&out.CVEs, cveRe.FindAllString(text, -1), strings.ToUpper)
-	addMatches(&out.RegistryKeys, registryRe.FindAllString(text, -1), cleanToken)
-	addMatches(&out.WindowsPaths, winPathRe.FindAllString(text, -1), cleanToken)
-	addMatches(&out.UnixPaths, unixPathRe.FindAllString(text, -1), cleanToken)
-	addMatches(&out.Mutexes, mutexRe.FindAllString(text, -1), cleanToken)
-	addMatches(&out.NamedPipes, namedPipeRe.FindAllString(text, -1), cleanToken)
-	addMatches(&out.CryptoWallets, ethWalletRe.FindAllString(text, -1), cleanToken)
-	addMatches(&out.CryptoWallets, xmrWalletRe.FindAllString(text, -1), cleanToken)
-	addMatches(&out.CryptoWallets, btcWalletRe.FindAllString(text, -1), cleanToken)
+	shape := shapeOf(text)
+	if shape.slash {
+		addMatches(&out.URLs, urlRe.FindAllString(text, -1), normalizeURL)
+		addMatches(&out.UnixPaths, unixPathRe.FindAllString(text, -1), cleanToken)
+		// A URL names its host explicitly, so it counts under any TLD. The
+		// bare-domain pattern has to stay limited to TLDs that do not collide
+		// with file extensions and property names.
+		for _, value := range out.URLs {
+			if parsed, err := url.Parse(value); err == nil && isHostname(parsed.Hostname()) {
+				addMatches(&out.Domains, []string{parsed.Hostname()}, normalizeDomain)
+			}
+		}
+	}
+	if shape.dot {
+		if shape.at {
+			addMatches(&out.Emails, emailRe.FindAllString(text, -1), normalizeLower)
+		}
+		addMatches(&out.Domains, domainRe.FindAllString(text, -1), normalizeDomain)
+		if shape.digit {
+			addMatches(&out.IPv4, ipv4Re.FindAllString(text, -1), normalizeIPv4)
+		}
+	}
+	if shape.colons && shape.digit {
+		addMatches(&out.IPv6, ipv6Candidates(text), normalizeIPv6)
+	}
+	if shape.longestWord >= 32 {
+		addMatches(&out.SHA512, sha512Re.FindAllString(text, -1), normalizeLower)
+		addMatches(&out.SHA256, sha256Re.FindAllString(text, -1), normalizeLower)
+		addMatches(&out.SHA1, sha1Re.FindAllString(text, -1), normalizeLower)
+		addMatches(&out.MD5, md5Re.FindAllString(text, -1), normalizeLower)
+	}
+	if shape.dash && shape.digit {
+		addMatches(&out.CVEs, cveRe.FindAllString(text, -1), strings.ToUpper)
+	}
+	if shape.backslash {
+		addMatches(&out.RegistryKeys, registryRe.FindAllString(text, -1), cleanToken)
+		addMatches(&out.WindowsPaths, winPathRe.FindAllString(text, -1), cleanToken)
+		addMatches(&out.Mutexes, mutexRe.FindAllString(text, -1), cleanToken)
+		addMatches(&out.NamedPipes, namedPipeRe.FindAllString(text, -1), cleanToken)
+	}
+	if shape.digit && shape.longestWord >= 14 {
+		addMatches(&out.CryptoWallets, ethWalletRe.FindAllString(text, -1), cleanToken)
+		addMatches(&out.CryptoWallets, xmrWalletRe.FindAllString(text, -1), cleanToken)
+		addMatches(&out.CryptoWallets, btcWalletRe.FindAllString(text, -1), normalizeBitcoinAddress)
+		addMatches(&out.CryptoWallets, btcBech32Re.FindAllString(text, -1), normalizeBitcoinAddress)
+	}
 	// Normalization deferred to pipeline-level (ExtractIOCsFromStrings or ApplyIOCTriage)
 	// to avoid redundant sort+deduplicate when called per-string or per-artifact.
+	return out
+}
+
+// isHostname rejects URL hosts that are really templates ("https://"+host+".com").
+func isHostname(host string) bool {
+	if !strings.Contains(host, ".") {
+		return false
+	}
+	for i := 0; i < len(host); i++ {
+		if c := host[i]; !isWordByte(host, i) && c != '.' && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+// ipv6Candidates returns IPv6-shaped tokens, including the compressed "::" form.
+// "::" is also the C++ and Rust scope operator, so a token must stand alone and
+// carry a digit plus at least three groups before it is considered an address.
+func ipv6Candidates(text string) []string {
+	var out []string
+	for _, span := range ipv6Re.FindAllStringIndex(text, -1) {
+		if isWordByte(text, span[0]-1) || isWordByte(text, span[1]) || (span[1] < len(text) && text[span[1]] == ':') {
+			continue
+		}
+		token := text[span[0]:span[1]]
+		groups, digit, long := 0, false, false
+		for _, group := range strings.Split(token, ":") {
+			if group == "" {
+				continue
+			}
+			groups++
+			digit = digit || strings.ContainsAny(group, "0123456789")
+			long = long || len(group) >= 3
+		}
+		// Clock times and MAC addresses never contain a group of three digits.
+		if strings.Count(token, ":") >= 2 && groups >= 3 && digit && long {
+			out = append(out, token)
+		}
+	}
 	return out
 }
 
@@ -156,6 +279,9 @@ func NormalizeIOCSet(iocs *IOCSet) {
 	iocs.RegistryKeys = uniqueSorted(iocs.RegistryKeys)
 	iocs.WindowsPaths = uniqueSorted(iocs.WindowsPaths)
 	iocs.UnixPaths = uniqueSorted(iocs.UnixPaths)
+	iocs.Mutexes = uniqueSorted(iocs.Mutexes)
+	iocs.NamedPipes = uniqueSorted(iocs.NamedPipes)
+	iocs.CryptoWallets = uniqueSorted(iocs.CryptoWallets)
 	iocs.SuppressionLog = uniqueSuppressionLog(iocs.SuppressionLog)
 }
 
@@ -356,8 +482,16 @@ func normalizeLower(value string) string {
 	return strings.ToLower(cleanToken(value))
 }
 
+// certificateTailRe matches a URL whose host is followed by the start of the
+// next DER field. Certificates store "http://ocsp.example.com" directly before
+// a SEQUENCE tag (0x30, "0") and a length byte, both often printable.
+var certificateTailRe = regexp.MustCompile(`(?i)^(https?://[a-z0-9.-]+\.(?:com|net|org))0.?$`)
+
 func normalizeURL(value string) string {
 	value = cleanToken(value)
+	if m := certificateTailRe.FindStringSubmatch(value); m != nil {
+		value = m[1]
+	}
 	lower := strings.ToLower(value)
 	if strings.HasPrefix(lower, "hxxp://") {
 		value = "http://" + value[7:]
@@ -373,6 +507,10 @@ func normalizeDomain(value string) string {
 		return ""
 	}
 	if ip := net.ParseIP(value); ip != nil {
+		return ""
+	}
+	// ELF section names (.data.rel.ro) end in the Romanian TLD.
+	if value == "rel.ro" || strings.HasSuffix(value, ".rel.ro") {
 		return ""
 	}
 	return value

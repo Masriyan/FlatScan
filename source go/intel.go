@@ -43,7 +43,12 @@ func EnrichFromIntel(result *ScanResult, records []IntelRecord, debugf debugLogg
 		}
 	}
 	addOwn("sha256", result.Hashes.SHA256)
+	// Both values are accepted: databases built from FlatScan output before the
+	// standard imphash existed hold the older import hash under this type.
 	addOwn("imphash", importHashOf(result))
+	if result.PE != nil {
+		addOwn("imphash", result.PE.Imphash)
+	}
 	addOwn("flat_hash", result.Similarity.FlatHash)
 	addOwn("url", result.IOCs.URLs...)
 	addOwn("domain", result.IOCs.Domains...)

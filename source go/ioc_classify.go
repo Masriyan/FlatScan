@@ -1,6 +1,9 @@
 package main
 
-import "strings"
+import (
+	"net/url"
+	"strings"
+)
 
 // IOC confidence & categorization engine (improvementprompt-v3 Task 1).
 //
@@ -22,6 +25,52 @@ const (
 	iocCatSourcePath    = "source-path"
 	iocCatNamespace     = "package-namespace"
 )
+
+// isSharedPlatformHost reports whether a host is a platform used by countless
+// unrelated programs. A full URL on one (a webhook, a raw paste) can still be a
+// strong indicator; the bare host is useless as a detection atom.
+func isSharedPlatformHost(host string) bool {
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	for _, platform := range []string{
+		"discord.com", "discordapp.com", "telegram.org", "t.me", "github.com", "githubusercontent.com",
+		"github.io", "gitlab.com", "bitbucket.org", "google.com", "googleapis.com", "gstatic.com",
+		"microsoft.com", "windows.net", "live.com", "office.com", "dropbox.com", "pastebin.com",
+		"amazonaws.com", "cloudfront.net", "apple.com", "mozilla.org", "w3.org", "adobe.com",
+		"youtube.com", "facebook.com", "twitter.com", "x.com", "steamcommunity.com", "slack.com",
+		"golang.org", "go.dev", "python.org", "rust-lang.org", "docs.rs", "crates.io", "npmjs.com",
+		"openssl.org", "gnu.org", "apache.org", "wikipedia.org", "stackoverflow.com", "ipify.org",
+	} {
+		if host == platform || strings.HasSuffix(host, "."+platform) {
+			return true
+		}
+	}
+	return false
+}
+
+// detectionNetworkValues returns the URLs and domains worth putting in a
+// generated detection rule: actionable, and specific to this sample.
+func detectionNetworkValues(iocs IOCSet) (urls, domains []string) {
+	specific := func(kind, value string) bool {
+		category := classifyIOCValue(kind, value).Category
+		return actionableIOCCategory(category) && category != iocCatBenignInfra
+	}
+	for _, value := range iocs.URLs {
+		parsed, err := url.Parse(value)
+		if err != nil || !specific("url", value) {
+			continue
+		}
+		if isSharedPlatformHost(parsed.Hostname()) && len(strings.Trim(parsed.Path, "/")) < 8 {
+			continue
+		}
+		urls = append(urls, value)
+	}
+	for _, value := range iocs.Domains {
+		if specific("domain", value) && !isSharedPlatformHost(value) {
+			domains = append(domains, value)
+		}
+	}
+	return urls, domains
+}
 
 // actionableIOCCategory reports whether a category should appear in actionable
 // IOC exports (`--extract-ioc`, STIX). Build/compiler/source/namespace noise is
@@ -60,7 +109,7 @@ func ClassifyIOCSet(iocs *IOCSet) {
 	add("md5", iocs.MD5)
 	add("sha1", iocs.SHA1)
 	add("sha256", iocs.SHA256)
-	add("sha256", iocs.SHA512)
+	add("sha512", iocs.SHA512)
 }
 
 // classifyIOCValue categorizes a single indicator. Confidence doubles as the
@@ -82,6 +131,8 @@ func classifyIOCValue(iocType, value string) ClassifiedIOC {
 			c.Category, c.Confidence, c.Context = iocCatSuspInfra, 80, "raw/paste/file-host — common payload staging URL"
 		case isBenignSchemaURL(lv):
 			c.Category, c.Confidence, c.Context = iocCatBenignInfra, 15, "PKI/schema/namespace URL"
+		case isVendorDocumentationURL(lv):
+			c.Category, c.Confidence, c.Context = iocCatBenignInfra, 20, "platform vendor site"
 		default:
 			c.Confidence, c.Context = 72, "network URL"
 		}
@@ -110,6 +161,10 @@ func classifyIOCValue(iocType, value string) ClassifiedIOC {
 			c.Confidence, c.Context = 42, "filesystem path"
 		}
 	case "ipv4", "ipv6":
+		if iocType == "ipv4" && isVersionLikeIPv4(lv) {
+			c.Category, c.Confidence, c.Context = iocCatCompilerMeta, 10, "version number or non-host address"
+			break
+		}
 		c.Confidence, c.Context = 65, "network address"
 	case "crypto_wallet":
 		c.Category, c.Confidence, c.Context = iocCatSuspInfra, 85, "cryptocurrency wallet address"
@@ -117,7 +172,7 @@ func classifyIOCValue(iocType, value string) ClassifiedIOC {
 		c.Confidence, c.Context = 68, iocType+" name"
 	case "registry_key":
 		c.Confidence, c.Context = 52, "registry key"
-	case "md5", "sha1", "sha256":
+	case "md5", "sha1", "sha256", "sha512":
 		c.Confidence, c.Context = 58, "embedded hash"
 	case "email":
 		c.Confidence, c.Context = 45, "email address"
@@ -181,6 +236,36 @@ func isBenignService(lv string) bool {
 	return false
 }
 
+// isVersionLikeIPv4 recognizes dotted quads that cannot be a remote host, or
+// that have the shape of a version number such as 1.0.0.0 or 6.0.0.19.
+func isVersionLikeIPv4(value string) bool {
+	parts := strings.Split(value, ".")
+	if len(parts) != 4 {
+		return false
+	}
+	return parts[0] == "0" || parts[0] == "255" || parts[3] == "0" ||
+		parts[1] == "0" && parts[2] == "0" && parts[0] != "10" ||
+		parts[1] == "255" && parts[2] == "255"
+}
+
+// isVendorDocumentationURL matches vendor sites that only the vendor publishes
+// to. Hosts that serve user content (GitHub, Discord, cloud storage) are left
+// out, because those are where payloads are staged.
+func isVendorDocumentationURL(lv string) bool {
+	parsed, err := url.Parse(lv)
+	if err != nil {
+		return false
+	}
+	switch parsed.Hostname() {
+	case "microsoft.com", "www.microsoft.com", "learn.microsoft.com", "docs.microsoft.com",
+		"go.microsoft.com", "support.microsoft.com", "aka.ms",
+		"developer.apple.com", "www.apple.com", "developer.mozilla.org", "www.mozilla.org",
+		"developer.android.com", "docs.oracle.com":
+		return true
+	}
+	return false
+}
+
 // isPackageRegistryDomain flags dependency-registry hosts that compilers/build
 // tools embed (e.g. Rust's index.crates.io, Go module proxy, npm, PyPI, Maven).
 // These dominate IOC counts on Rust/Go binaries but are never operational C2.
@@ -219,9 +304,17 @@ func isPKIDomain(lv string) bool {
 }
 
 func isBenignSchemaURL(lv string) bool {
-	return hasAny(lv, "schemas.microsoft.com", "schemas.openxmlformats.org",
-		"www.w3.org", "purl.org", "dublincore.org", "://crl", "://ocsp",
-		"ocsp.", "crl.", "schemas.android.com", "schemas.xmlsoap.org")
+	parsed, err := url.Parse(lv)
+	if err != nil {
+		return false
+	}
+	switch host := parsed.Hostname(); host {
+	case "schemas.microsoft.com", "schemas.openxmlformats.org", "www.w3.org",
+		"purl.org", "dublincore.org", "schemas.android.com", "schemas.xmlsoap.org":
+		return true
+	default:
+		return isRevocationHost(host)
+	}
 }
 
 // isSourcePath detects build-time source/toolchain paths embedded by compilers.

@@ -80,6 +80,7 @@ func writeConfigAndEnrichment(b *strings.Builder, result ScanResult) {
 			fmt.Fprintf(b, "- Family: %s\n", cfg.Family)
 		}
 		writeCategorySummary(b, "C2", cfg.C2)
+		writeCategorySummary(b, "Network observables (not corroborated as C2)", cfg.NetworkObservables)
 		writeCategorySummary(b, "Webhooks", cfg.Webhooks)
 		writeCategorySummary(b, "Bot tokens", cfg.BotTokens)
 		writeCategorySummary(b, "Mutexes", cfg.Mutexes)
@@ -179,7 +180,8 @@ func writeHashes(b *strings.Builder, result ScanResult) {
 	fmt.Fprintf(b, "- SHA256: %s\n", result.Hashes.SHA256)
 	fmt.Fprintf(b, "- SHA512: %s\n", result.Hashes.SHA512)
 	if result.PE != nil && result.PE.ImportHash != "" {
-		fmt.Fprintf(b, "- PE import hash: %s\n", result.PE.ImportHash)
+		fmt.Fprintf(b, "- PE import hash (FlatScan): %s\n", result.PE.ImportHash)
+		fmt.Fprintf(b, "- PE imphash: %s\n", nonEmpty(result.PE.Imphash, imphashUnavailable))
 	}
 }
 

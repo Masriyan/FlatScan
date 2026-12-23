@@ -54,6 +54,9 @@ func TriageIOCSet(iocs IOCSet, allowlist IOCAllowlist, debugf debugLogger) IOCSe
 	out.RegistryKeys = iocs.RegistryKeys
 	out.WindowsPaths = iocs.WindowsPaths
 	out.UnixPaths = iocs.UnixPaths
+	out.Mutexes = iocs.Mutexes
+	out.NamedPipes = iocs.NamedPipes
+	out.CryptoWallets = iocs.CryptoWallets
 	out.SuppressedCount = iocs.SuppressedCount
 	out.SuppressionReason = iocs.SuppressionReason
 	out.SuppressionLog = iocs.SuppressionLog
@@ -169,9 +172,6 @@ func defaultIOCAllowlist() IOCAllowlist {
 			"http://schemas.microsoft.com/appx/",
 			"http://schemas.openxmlformats.org/",
 			"http://www.w3.org/2001/",
-			"http://crl",
-			"http://ocsp",
-			"https://ocsp",
 			"http://schemas.microsoft.com/",
 			"http://www.w3.org/",
 			"http://purl.org/",
@@ -301,11 +301,40 @@ func (allowlist IOCAllowlist) URLReason(value string) string {
 		}
 	}
 	if parsed, err := url.Parse(lower); err == nil && parsed.Hostname() != "" {
+		// Revocation endpoints are recognized by who runs them. Matching the
+		// "http://crl" prefix alone also hid hosts such as crlupdate.example.
+		if host := parsed.Hostname(); isRevocationHost(host) {
+			return "certificate revocation endpoint: " + host
+		}
 		if reason := allowlist.DomainReason(parsed.Hostname()); reason != "" {
 			return reason
 		}
 	}
 	return ""
+}
+
+// isRevocationHost reports whether host is a CRL/OCSP endpoint operated by a
+// known certificate authority or platform vendor.
+func isRevocationHost(host string) bool {
+	label, _, ok := strings.Cut(host, ".")
+	if !ok || !hasAny(label, "crl", "ocsp") {
+		return false
+	}
+	if isPKIDomain(host) {
+		return true
+	}
+	for _, operator := range []string{
+		"microsoft.com", "apple.com", "identrust.com", "starfieldtech.com",
+		"trustwave.com", "quovadisglobal.com", "certum.pl", "swisssign.net",
+		"startssl.com", "wosign.com", "securetrust.com", "netsolssl.com",
+		"buypass.no", "telesec.de", "cacert.org", "actalis.it", "certigna.fr",
+		"d-trust.net", "trust-provider.com", "comodo.net", "gandi.net", "harica.gr",
+	} {
+		if strings.HasSuffix(host, "."+operator) {
+			return true
+		}
+	}
+	return false
 }
 
 func (allowlist IOCAllowlist) DomainReason(value string) string {

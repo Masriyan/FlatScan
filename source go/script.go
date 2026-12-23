@@ -116,10 +116,10 @@ func scanScriptContent(result *ScanResult, cfg Config, content, source string) {
 	// PowerShell trick) and merge them so downstream reporting and the
 	// downloader heuristics see the real C2.
 	reversed := reverseString(content)
-	MergeIOCSet(&result.IOCs, ExtractIOCs(reversed))
+	MergeIOCSet(&result.IOCs, reversedIOCs(content))
 	for _, layer := range layers {
 		MergeIOCSet(&result.IOCs, ExtractIOCs(layer))
-		MergeIOCSet(&result.IOCs, ExtractIOCs(reverseString(layer)))
+		MergeIOCSet(&result.IOCs, reversedIOCs(layer))
 	}
 
 	// Replay fragment-at-a-time string building over the raw body and every
@@ -230,7 +230,7 @@ func scanScriptContent(result *ScanResult, cfg Config, content, source string) {
 
 	// --- Obfuscation ---
 	maxB64 := 0
-	for _, candidate := range base64CandidateRe.FindAllString(content, -1) {
+	for _, candidate := range base64Candidates(content) {
 		if len(candidate) > maxB64 {
 			maxB64 = len(candidate)
 		}
@@ -280,6 +280,8 @@ func scanScriptContent(result *ScanResult, cfg Config, content, source string) {
 			"Defense Evasion", "Obfuscated Files or Information (T1027)",
 			"Reverse the literal to recover the hidden value (FlatScan extracts reversed IOCs automatically).")
 	}
+
+	detectShellDropper(result, combined, source)
 
 	// --- Persistence ---
 	if hasAny(combined, "schtasks /create", "register-scheduledtask", "new-scheduledtask") {

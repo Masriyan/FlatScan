@@ -221,7 +221,8 @@ func (p *jsonPlugin) ShouldRun(result *ScanResult, cfg Config) bool {
 func (p *jsonPlugin) Run(result *ScanResult, _ []byte, _ []ExtractedString, corpus string, _ Config, debugf debugLogger) {
 	for _, check := range p.manifest.StringChecks {
 		needle := strings.ToLower(check.Contains)
-		if strings.Contains(corpus, needle) {
+		// An empty needle is contained in everything and would fire on every file.
+		if needle != "" && strings.Contains(corpus, needle) {
 			AddFindingDetailed(result, check.Severity, check.Category, check.Title,
 				nonEmpty(check.Evidence, "matched: "+check.Contains),
 				check.Score, 0, check.Tactic, check.Technique, "")

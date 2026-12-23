@@ -117,7 +117,9 @@ func TestPDFJavaScriptInsideFlateStream(t *testing.T) {
 	pdf := buildTestPDF([][]byte{
 		[]byte("<</Type/Catalog/Pages 2 0 R/OpenAction 4 0 R>>"),
 		[]byte("<</Type/Pages/Kids[]/Count 0>>"),
-		flateStreamObject(t, hidden),
+		// Go's flate writer can store short inputs verbatim. Repetitive PDF
+		// whitespace makes this fixture large and compressible enough.
+		flateStreamObject(t, append(bytes.Repeat([]byte(" "), 512), hidden...)),
 		[]byte("<</Type/Action/S/JavaScript/JS 3 0 R>>"),
 	})
 

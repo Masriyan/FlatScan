@@ -187,8 +187,12 @@ func analyzePDFDocument(result *ScanResult, cfg Config, data []byte, debugf debu
 	// recovered stream text; JavaScript bodies legitimately live in streams.
 	haystack := normalizedStructure + "\n" + streamText
 
+	// Lowercase each haystack once, not once per keyword: on a large PDF the
+	// repeated full-document copies dominated the whole PDF stage.
+	lowerNormalized := strings.ToLower(normalizedStructure)
+	lowerRaw := strings.ToLower(rawStructure)
 	for _, keyword := range pdfWatchKeywords {
-		count := pdfCountKeyword(normalizedStructure, keyword)
+		count := pdfCountLoweredKeyword(lowerNormalized, keyword)
 		if count == 0 {
 			continue
 		}
@@ -197,7 +201,7 @@ func analyzePDFDocument(result *ScanResult, cfg Config, data []byte, debugf debu
 			Count:   count,
 			// Present after normalization but absent before it means the name
 			// reached us only through hex escaping.
-			Obfuscated: pdfCountKeyword(rawStructure, keyword) == 0,
+			Obfuscated: pdfCountLoweredKeyword(lowerRaw, keyword) == 0,
 		})
 	}
 
@@ -539,7 +543,12 @@ func pdfIsWatchedName(name string) bool {
 // delimiter after it. Without the boundary check, the two-character /AA matches
 // inside /AAPL and the three-character /JS inside /JSName.
 func pdfCountKeyword(text, keyword string) int {
-	lowerText := strings.ToLower(text)
+	return pdfCountLoweredKeyword(strings.ToLower(text), keyword)
+}
+
+// pdfCountLoweredKeyword is pdfCountKeyword for text the caller has already
+// lowercased, so one copy can serve every keyword.
+func pdfCountLoweredKeyword(lowerText, keyword string) int {
 	lowerKeyword := strings.ToLower(keyword)
 	count := 0
 	for offset := 0; ; {

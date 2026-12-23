@@ -92,6 +92,12 @@ type payloadJob struct {
 // ResolvePayloads drives the BFS layer-peeling and attaches result.PayloadTree.
 // Gated to standard/deep (cfg.Mode != "quick") and to cfg.MaxPayloadDepth > 0.
 func ResolvePayloads(result *ScanResult, data []byte, extracted []ExtractedString, cfg Config, debugf debugLogger) {
+	resolvePayloads(result, data, extracted, nil, cfg, debugf)
+}
+
+// resolvePayloads also follows executables that the XOR pass located by their
+// encoded DOS stub, which can sit anywhere in the file.
+func resolvePayloads(result *ScanResult, data []byte, extracted []ExtractedString, hidden []xorString, cfg Config, debugf debugLogger) {
 	if result == nil || cfg.Mode == "quick" || cfg.MaxPayloadDepth <= 0 || len(data) == 0 {
 		return
 	}
@@ -106,7 +112,7 @@ func ResolvePayloads(result *ScanResult, data []byte, extracted []ExtractedStrin
 	obfuscatedExec := 0
 	budget := &resolveBudget{decode: payloadDecodeBudget, inflate: payloadInflateBudget}
 
-	queue := derivePayloads(data, extracted, 0, 0, cfg, budget)
+	queue := append(xorEmbeddedExecutables(data, hidden), derivePayloads(data, extracted, 0, 0, cfg, budget)...)
 	for len(queue) > 0 && len(nodes) < payloadMaxNodes {
 		job := queue[0]
 		queue = queue[1:]
@@ -239,7 +245,7 @@ func derivePayloads(data []byte, strs []ExtractedString, parentID, depth int, cf
 			break
 		}
 		count := 0
-		for _, cand := range base64CandidateRe.FindAllString(v, -1) {
+		for _, cand := range base64Candidates(v) {
 			if count >= payloadMaxBase64PerString || len(cand) < payloadMinB64Chars {
 				continue
 			}
@@ -399,6 +405,37 @@ func xorExecutableCandidates(data []byte, parentID, depth int) []payloadJob {
 				method:   fmt.Sprintf("xor:0x%02x", key),
 				detail:   "single-byte XOR-wrapped executable",
 			})
+		}
+	}
+	return jobs
+}
+
+// xorEmbeddedExecutables decodes the PE that each XOR-encoded DOS stub message
+// belongs to. The MZ header precedes the message by less than 0x100 bytes.
+func xorEmbeddedExecutables(data []byte, hidden []xorString) []payloadJob {
+	const maxStubDistance, maxJobs = 0x100, 4
+	var jobs []payloadJob
+	for _, item := range hidden {
+		if !item.Executable || len(jobs) >= maxJobs {
+			continue
+		}
+		for at := item.Offset; at >= 0 && at > item.Offset-maxStubDistance; at-- {
+			if at+1 >= len(data) || data[at]^item.Key != 'M' || data[at+1]^item.Key != 'Z' {
+				continue
+			}
+			decoded := make([]byte, min(len(data)-at, payloadMaxChildBytes))
+			for i := range decoded {
+				decoded[i] = data[at+i] ^ item.Key
+			}
+			if !validCarveAt(decoded, 0, "PE executable") {
+				continue
+			}
+			jobs = append(jobs, payloadJob{
+				data:   decoded,
+				method: fmt.Sprintf("xor:0x%02x", item.Key),
+				detail: fmt.Sprintf("single-byte XOR-encoded PE at 0x%x", at),
+			})
+			break
 		}
 	}
 	return jobs

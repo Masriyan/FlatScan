@@ -50,7 +50,8 @@ func WritePDFReport(path string, result ScanResult) error {
 	doc.kv("SHA256", result.Hashes.SHA256)
 	doc.kv("SHA512", result.Hashes.SHA512)
 	if result.PE != nil && result.PE.ImportHash != "" {
-		doc.kv("PE import hash", result.PE.ImportHash)
+		doc.kv("PE import hash (FlatScan)", result.PE.ImportHash)
+		doc.kv("PE imphash", nonEmpty(result.PE.Imphash, imphashUnavailable))
 	}
 
 	doc.section("Indicators of Compromise")
