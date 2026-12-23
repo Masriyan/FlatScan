@@ -18,8 +18,19 @@ import (
 	"time"
 )
 
-// maxUploadBytes caps multipart uploads at 256 MB.
-const maxUploadBytes = 256 << 20
+const (
+	maxUploadBytes    = 256 << 20
+	multipartMemory   = 1 << 20
+	maxWebUploads     = 2
+	maxWebQueuedScans = 4
+	maxWebScans       = 2
+	maxWebJobs        = 12
+	maxWebResponses   = 4
+	maxWebDownloads   = 2
+	maxWebArtifacts   = 64 << 20
+	maxWebResult      = 8 << 20
+	webJobTimeout     = 5 * time.Minute
+)
 
 // downloadOrder defines the deterministic ordering used when reporting
 // available_downloads to the client.
@@ -44,42 +55,68 @@ var downloadContentType = map[string]string{
 // and Outputs) carry the request options into the background goroutine and the
 // resolved output paths back out to the download handler.
 type scanJob struct {
-	ID         string            // hex timestamp + random
-	FileName   string            // sanitized upload base name
-	FilePath   string            // path to the stored upload (inside OutDir)
-	Mode       string            // quick | standard | deep
-	Carve      bool              // --carve
-	Yara       bool              // --yara
-	Sigma      bool              // --sigma
-	Stix       bool              // --stix
-	ReportPack bool              // --report-pack
-	StartedAt  time.Time         //
-	Done       bool              //
-	Err        string            //
-	Result     *ScanResult       //
-	OutDir     string            // temp dir for output files, reaped by the background reaper
-	Outputs    map[string]string // format -> absolute path of generated file
+	RulePaths   string
+	PluginPaths string
+	ID          string    // hex timestamp + random
+	FileName    string    // sanitized upload base name
+	FilePath    string    // path to the stored upload (inside OutDir)
+	Mode        string    // quick | standard | deep
+	Carve       bool      // --carve
+	Yara        bool      // --yara
+	Sigma       bool      // --sigma
+	Stix        bool      // --stix
+	ReportPack  bool      // --report-pack
+	StartedAt   time.Time //
+	Queued      bool
+	Done        bool              //
+	Err         string            //
+	Result      *ScanResult       //
+	OutDir      string            // temp dir for output files, reaped by the background reaper
+	Outputs     map[string]string // format -> absolute path of generated file
+	Analysis    webAnalysisSettings
+	FinishedAt  time.Time
+	readers     int
+	removing    bool
 }
 
-// jobRetention bounds how long a job's temp directory survives. Finished jobs
-// are reaped after this long so results stay downloadable for a reasonable
-// window; unfinished ones are reaped at hardJobRetention regardless, so a scan
-// wedged on an adversarial sample cannot pin its uploaded sample on disk for
-// the lifetime of the process.
-const (
-	jobRetention     = 30 * time.Minute
-	hardJobRetention = 4 * time.Hour
-)
+// These options affect analysis, unlike the per-job export flags. Mode and
+// filename are checked separately because format detection uses the filename.
+type webAnalysisSettings struct {
+	Carve, ExternalTools                            bool
+	MinStringLen, MaxDecodeDepth                    int
+	MaxArchiveFiles, MaxCarves, MaxPayloadDepth     int
+	MaxAnalyzeBytes                                 int64
+	IOCAllowlistPath, SimilarityDBPath, IntelDBPath string
+}
+
+func analysisSettings(cfg Config, carve bool) webAnalysisSettings {
+	return webAnalysisSettings{
+		Carve: carve, ExternalTools: false,
+		MinStringLen: cfg.MinStringLen, MaxDecodeDepth: cfg.MaxDecodeDepth,
+		MaxArchiveFiles: cfg.MaxArchiveFiles, MaxCarves: cfg.MaxCarves, MaxPayloadDepth: cfg.MaxPayloadDepth,
+		MaxAnalyzeBytes: cfg.MaxAnalyzeBytes, IOCAllowlistPath: cfg.IOCAllowlistPath,
+		SimilarityDBPath: cfg.SimilarityDBPath, IntelDBPath: cfg.IntelDBPath,
+	}
+}
+
+// Job retention starts when the worker has exited, not when it was queued.
+const jobRetention = 30 * time.Minute
 
 // webServer holds all mutable server state.
 type webServer struct {
-	cfg  Config
-	mu   sync.RWMutex
-	jobs map[string]*scanJob // keyed by job.ID
-	// scanSlots bounds concurrent scans. Each upload previously started an
-	// unbounded goroutine, so N parallel uploads meant N full scans and
-	// N x MaxAnalyzeBytes resident at once.
-	scanSlots chan struct{}
+	cfg       Config
+	mu        sync.RWMutex
+	jobs      map[string]*scanJob // keyed by job.ID
+	scanSlots chan struct{}       // manipulated only under mu
+	pending   []*scanJob          // FIFO; no goroutine is started until a slot is available
+	uploads   int                 // uploads reserve capacity before parsing the body
+	closed    bool
+	ctx       context.Context
+	workers   sync.WaitGroup
+	requests  sync.WaitGroup
+	downloads int
+	responses int
+	worker    func(context.Context, Config, string) error // defaults to the isolated scan worker
 }
 
 // RunWebServer launches the local web GUI. It blocks until the HTTP server
@@ -91,6 +128,8 @@ type webServer struct {
 // directory: those hold uploaded malware samples, and leaving them under /tmp
 // after Ctrl-C is both a disk leak and a hazard.
 func RunWebServer(ctx context.Context, cfg Config) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	// Force flags appropriate for server context.
 	cfg.NoSplash = true
 	cfg.NoProgress = true
@@ -98,43 +137,44 @@ func RunWebServer(ctx context.Context, cfg Config) error {
 
 	srv := &webServer{
 		cfg:       cfg,
+		ctx:       ctx,
 		jobs:      make(map[string]*scanJob),
-		scanSlots: make(chan struct{}, runtime.NumCPU()),
+		scanSlots: make(chan struct{}, min(runtime.GOMAXPROCS(0), maxWebScans)),
 	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", srv.handleIndex)
-	mux.HandleFunc("/api/scan", srv.handleScan)          // POST multipart/form-data
-	mux.HandleFunc("/api/result/", srv.handleResult)     // GET /api/result/{id}
+	mux.HandleFunc("/api/scan", srv.handleScan)      // POST multipart/form-data
+	mux.HandleFunc("/api/result/", srv.handleResult) // GET /api/result/{id}
+	mux.HandleFunc("GET /api/compare/{id}", srv.handleCompare)
 	mux.HandleFunc("/api/download/", srv.handleDownload) // GET /api/download/{id}/{format}
-	handler := requireLocalOrigin(mux, cfg.WebPort)
+	local := requireLocalOrigin(mux, cfg.WebPort)
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		srv.mu.Lock()
+		if srv.closed {
+			srv.mu.Unlock()
+			webScanBusy(w)
+			return
+		}
+		srv.requests.Add(1)
+		srv.mu.Unlock()
+		defer srv.requests.Done()
+		local.ServeHTTP(w, r)
+	})
 
-	// Background reaper: drop finished jobs after jobRetention, and any job at
-	// all — including one whose scan goroutine never returned — after
-	// hardJobRetention, so an uploaded sample is never held indefinitely.
-	reap := time.NewTicker(5 * time.Minute)
-	defer reap.Stop()
+	reaperDone := make(chan struct{})
 	go func() {
+		defer close(reaperDone)
+		reap := time.NewTicker(time.Minute)
+		defer reap.Stop()
 		for {
 			select {
 			case <-ctx.Done():
 				return
-			case <-reap.C:
-			}
-			srv.mu.Lock()
-			for id, job := range srv.jobs {
-				age := time.Since(job.StartedAt)
-				if (job.Done && age > jobRetention) || age > hardJobRetention {
-					// These directories hold uploaded samples. A failed removal
-					// leaves malware on disk past its retention window, so say
-					// so rather than dropping the error silently.
-					if err := os.RemoveAll(job.OutDir); err != nil {
-						fmt.Fprintf(os.Stderr, "[flatscan-web] WARNING: could not remove job directory %s (uploaded sample may remain on disk): %v\n", job.OutDir, err)
-					}
-					delete(srv.jobs, id)
+			case now := <-reap.C:
+				for srv.evictJob(now.Add(-jobRetention)) {
 				}
 			}
-			srv.mu.Unlock()
 		}
 	}()
 
@@ -154,15 +194,22 @@ func RunWebServer(ctx context.Context, cfg Config) error {
 	fmt.Printf("[flatscan-web] listening on http://localhost:%d\n", cfg.WebPort)
 	fmt.Printf("[flatscan-web] open your browser at http://localhost:%d\n", cfg.WebPort)
 
+	shutdownDone := make(chan struct{})
 	go func() { //nolint:gosec // G118: ctx is already cancelled here; the graceful drain needs its own deadline
+		defer close(shutdownDone)
 		<-ctx.Done()
+		srv.mu.Lock()
+		srv.closed = true
+		srv.mu.Unlock()
 		fmt.Fprintln(os.Stderr, "\n[flatscan-web] shutting down…")
 		// Deliberately detached from ctx: ctx is already cancelled (that is why
 		// we are here), so deriving the shutdown deadline from it would abort
 		// the graceful drain immediately.
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		_ = server.Shutdown(shutdownCtx)
+		if server.Shutdown(shutdownCtx) != nil {
+			_ = server.Close()
+		}
 	}()
 
 	err := server.ListenAndServe()
@@ -170,16 +217,14 @@ func RunWebServer(ctx context.Context, cfg Config) error {
 		err = nil
 	}
 
-	// Remove every job's temp directory, including jobs still scanning: the
-	// process is going away, so nothing will come back for them.
-	srv.mu.Lock()
-	for id, job := range srv.jobs {
-		if err := os.RemoveAll(job.OutDir); err != nil {
-			fmt.Fprintf(os.Stderr, "[flatscan-web] WARNING: could not remove job directory %s on shutdown (uploaded sample may remain on disk): %v\n", job.OutDir, err)
-		}
-		delete(srv.jobs, id)
+	cancel()
+	<-shutdownDone
+	<-reaperDone
+	srv.requests.Wait()
+	srv.workers.Wait()
+	for _, job := range srv.jobs {
+		_ = removeWebWorkspace(job.OutDir)
 	}
-	srv.mu.Unlock()
 
 	return err
 }
@@ -227,6 +272,7 @@ func requireLocalOrigin(next http.Handler, port int) http.Handler {
 // setCommonHeaders applies headers shared by every response.
 func setCommonHeaders(w http.ResponseWriter) {
 	h := w.Header()
+	h.Set("Cache-Control", "no-store")
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("X-Frame-Options", "DENY")
 	h.Set("Referrer-Policy", "no-referrer")
@@ -241,6 +287,7 @@ func setCommonHeaders(w http.ResponseWriter) {
 // jsonError writes a JSON error body with the given status code.
 func jsonError(w http.ResponseWriter, msg string, code int) {
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
@@ -269,10 +316,29 @@ func (s *webServer) handleScan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !s.reserveUpload() {
+		webScanBusy(w)
+		return
+	}
+	reserved := true
+	defer func() {
+		if !reserved {
+			return
+		}
+		s.mu.Lock()
+		s.uploads--
+		s.mu.Unlock()
+	}()
+
 	r.Body = http.MaxBytesReader(w, r.Body, maxUploadBytes+(8<<20))
 	// The body is bounded by MaxBytesReader on the line above, so the parse is
 	// not unbounded; the reader rejects anything larger before it is buffered.
-	if err := r.ParseMultipartForm(maxUploadBytes); err != nil { //nolint:gosec // G120: request body already capped by MaxBytesReader
+	if err := r.ParseMultipartForm(multipartMemory); err != nil { //nolint:gosec // G120: request body already capped by MaxBytesReader
+		var sizeErr *http.MaxBytesError
+		if errors.As(err, &sizeErr) || errors.Is(err, multipart.ErrMessageTooLarge) {
+			jsonError(w, "upload too large", http.StatusRequestEntityTooLarge)
+			return
+		}
 		jsonError(w, "failed to parse upload: "+err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -290,6 +356,10 @@ func (s *webServer) handleScan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer file.Close() //nolint:errcheck // read-only handle: Close discards nothing
+	if header.Size > maxUploadBytes {
+		jsonError(w, "upload too large", http.StatusRequestEntityTooLarge)
+		return
+	}
 
 	mode := strings.ToLower(strings.TrimSpace(r.FormValue("mode")))
 	switch mode {
@@ -299,7 +369,12 @@ func (s *webServer) handleScan(w http.ResponseWriter, r *http.Request) {
 	}
 	boolField := func(name string) bool { return r.FormValue(name) == "true" }
 
-	jobID := fmt.Sprintf("%x-%x", time.Now().UnixNano(), randBytes(4))
+	var randomID [16]byte
+	if _, err := rand.Read(randomID[:]); err != nil {
+		jsonError(w, "failed to allocate job ID", http.StatusInternalServerError)
+		return
+	}
+	jobID := fmt.Sprintf("%x", randomID)
 	outDir, err := os.MkdirTemp("", "flatscan_web_"+jobID+"_")
 	if err != nil {
 		jsonError(w, "failed to create work dir: "+err.Error(), http.StatusInternalServerError)
@@ -307,8 +382,21 @@ func (s *webServer) handleScan(w http.ResponseWriter, r *http.Request) {
 	}
 
 	fileName := safeFileName(header.Filename)
-	filePath := filepath.Join(outDir, fileName)
-	if _, err := writeUpload(filePath, file); err != nil {
+	inputDir := filepath.Join(outDir, "input")
+	if err := os.Mkdir(inputDir, 0o700); err != nil {
+		_ = removeWebWorkspace(outDir)
+		jsonError(w, "failed to create input directory", http.StatusInternalServerError)
+		return
+	}
+	storageName := fileName
+	if !filepath.IsLocal(storageName) || len(storageName) > 200 {
+		storageName = "sample.bin"
+	}
+	filePath := filepath.Join(inputDir, storageName)
+	_, copyErr := writeUpload(filePath, file)
+	_ = file.Close()
+	spillErr := r.MultipartForm.RemoveAll()
+	if err := errors.Join(copyErr, spillErr); err != nil {
 		// Best-effort cleanup of a partially written upload; the upload error
 		// below is what the client needs to see.
 		_ = os.RemoveAll(outDir)
@@ -316,169 +404,347 @@ func (s *webServer) handleScan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	job := &scanJob{
-		ID:         jobID,
-		FileName:   fileName,
-		FilePath:   filePath,
-		Mode:       mode,
-		Carve:      boolField("carve"),
-		Yara:       boolField("yara"),
-		Sigma:      boolField("sigma"),
-		Stix:       boolField("stix"),
-		ReportPack: boolField("report_pack"),
-		StartedAt:  time.Now(),
-		OutDir:     outDir,
-		Outputs:    make(map[string]string),
+	scanConfig := s.cfg
+	switch r.FormValue("scan_rules") {
+	case "false":
+		scanConfig.RulePaths, scanConfig.PluginPaths = "", ""
+	case "true":
+		if len(splitPathList(scanConfig.RulePaths))+len(splitPathList(scanConfig.PluginPaths)) == 0 {
+			scanConfig.RulePaths = "rules"
+		}
 	}
 
+	job := &scanJob{
+		Queued:      true,
+		RulePaths:   scanConfig.RulePaths,
+		PluginPaths: scanConfig.PluginPaths,
+		ID:          jobID,
+		FileName:    fileName,
+		FilePath:    filePath,
+		Mode:        mode,
+		Carve:       boolField("carve"),
+		Yara:        boolField("yara"),
+		Sigma:       boolField("sigma"),
+		Stix:        boolField("stix"),
+		ReportPack:  boolField("report_pack"),
+		StartedAt:   time.Now(),
+		OutDir:      outDir,
+		Outputs:     make(map[string]string),
+		Analysis:    analysisSettings(scanConfig, boolField("carve")),
+	}
+	metadata := job.metadata() // no scan has started yet
+
 	s.mu.Lock()
+	if s.closed || r.Context().Err() != nil {
+		s.mu.Unlock()
+		_ = os.RemoveAll(outDir)
+		webScanBusy(w)
+		return
+	}
+	s.uploads-- // transfer the workspace reservation to the job
+	reserved = false
 	s.jobs[jobID] = job
+	s.pending = append(s.pending, job)
+	s.dispatchScans()
 	s.mu.Unlock()
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusAccepted)
-	_ = json.NewEncoder(w).Encode(map[string]string{"job_id": jobID})
+	_ = json.NewEncoder(w).Encode(metadata)
 
-	go s.runScan(job)
+}
+
+func webScanBusy(w http.ResponseWriter) {
+	w.Header().Set("Retry-After", "2")
+	jsonError(w, "scan service busy; try again shortly", http.StatusServiceUnavailable)
+}
+
+// dispatchScans starts FIFO jobs while slots are available. Caller holds mu.
+func (s *webServer) dispatchScans() {
+	for !s.closed && len(s.pending) > 0 && len(s.scanSlots) < cap(s.scanSlots) {
+		job := s.pending[0]
+		s.pending[0] = nil
+		s.pending = s.pending[1:]
+		job.Queued = false
+		s.scanSlots <- struct{}{}
+		s.workers.Add(1)
+		go s.runScan(job)
+	}
 }
 
 // runScan executes one scan in a background goroutine, writing all artifacts
 // inside the job's temp directory and recording the result on the job.
 func (s *webServer) runScan(job *scanJob) {
-	// Queue behind the concurrency cap. Uploads still return 202 immediately;
-	// the job simply reports "scanning" until a slot frees up.
-	s.scanSlots <- struct{}{}
-	defer func() { <-s.scanSlots }()
-
-	defer func() {
-		if r := recover(); r != nil {
-			s.mu.Lock()
-			job.Err = fmt.Sprintf("scan panic: %v", r)
-			job.Done = true
-			s.mu.Unlock()
+	defer s.workers.Done()
+	parent := s.ctx
+	if parent == nil {
+		parent = context.Background()
+	}
+	started := job.StartedAt
+	if started.IsZero() {
+		started = time.Now()
+	}
+	ctx, cancel := context.WithDeadline(parent, started.Add(webJobTimeout))
+	defer cancel()
+	cfg := webScanConfig(s.cfg, job)
+	worker := s.worker
+	if worker == nil {
+		worker = runWebWorker
+	}
+	err := worker(ctx, cfg, job.OutDir)
+	var result *ScanResult
+	var outputs map[string]string
+	if err == nil && ctx.Err() == nil {
+		result, outputs, err = loadWebArtifacts(cfg, job.OutDir)
+	}
+	if ctx.Err() != nil {
+		err = ctx.Err()
+	}
+	var message string
+	if err != nil {
+		message = "scan or report generation failed"
+		switch {
+		case errors.Is(err, context.DeadlineExceeded):
+			message = "scan timed out"
+		case errors.Is(err, context.Canceled):
+			message = "scan canceled"
+		case errors.Is(err, errWebQuota):
+			message = errWebQuota.Error()
 		}
-	}()
+		result, outputs = nil, nil
+		_ = removeWebWorkspace(job.OutDir)
+	}
+	s.mu.Lock()
+	job.Err, job.Result, job.Outputs = message, result, outputs
+	job.FinishedAt, job.Done = time.Now(), true
+	<-s.scanSlots
+	s.dispatchScans()
+	s.mu.Unlock()
+}
 
-	scanCfg := s.cfg
+func webScanConfig(base Config, job *scanJob) Config {
+	scanCfg := base
 	scanCfg.WebMode = false
 	scanCfg.DirPath = ""
 	scanCfg.FilePath = job.FilePath
 	scanCfg.Mode = job.Mode
+	scanCfg.RulePaths, scanCfg.PluginPaths = job.RulePaths, job.PluginPaths
 	scanCfg.EnableCarving = job.Carve
 	scanCfg.ReportMode = "full"
 	scanCfg.OutputFormat = "text"
 
-	// Keep every write inside the per-job temp dir.
-	scanCfg.HTMLPath = ""
-	scanCfg.PDFPath = ""
+	// Keep every write inside the per-job temp dir. Use fixed storage names;
+	// the sanitized upload name is used separately for download metadata.
+	scanCfg.HTMLPath = filepath.Join(job.OutDir, "report.html")
+	scanCfg.PDFPath = filepath.Join(job.OutDir, "report.pdf")
 	scanCfg.CaseID = ""
 	scanCfg.CaseDBPath = ""
+	scanCfg.BatchJSONPath = ""
+	scanCfg.YARAPath, scanCfg.SigmaPath, scanCfg.STIXPath, scanCfg.ReportPackPath = "", "", "", ""
+	scanCfg.ExternalTools = false // do not spawn descendants of the deadline-bound worker
+	scanCfg.NoProgress, scanCfg.NoSplash, scanCfg.NoColor = true, true, true
+	if scanCfg.MaxAnalyzeBytes <= 0 || scanCfg.MaxAnalyzeBytes > 32<<20 {
+		scanCfg.MaxAnalyzeBytes = 32 << 20
+	}
 
-	scanCfg.JSONPath = filepath.Join(job.OutDir, job.FileName+".json")
-	scanCfg.ReportPath = filepath.Join(job.OutDir, job.FileName+".txt")
-	scanCfg.IOCPath = filepath.Join(job.OutDir, job.FileName+".iocs.txt")
+	scanCfg.JSONPath = filepath.Join(job.OutDir, "report"+".json")
+	scanCfg.ReportPath = filepath.Join(job.OutDir, "report"+".txt")
+	scanCfg.IOCPath = filepath.Join(job.OutDir, "report"+".iocs.txt")
 	if job.Yara {
-		scanCfg.YARAPath = filepath.Join(job.OutDir, job.FileName+".yar")
+		scanCfg.YARAPath = filepath.Join(job.OutDir, "report"+".yar")
 	}
 	if job.Sigma {
-		scanCfg.SigmaPath = filepath.Join(job.OutDir, job.FileName+".yml")
+		scanCfg.SigmaPath = filepath.Join(job.OutDir, "report"+".yml")
 	}
 	if job.Stix {
-		scanCfg.STIXPath = filepath.Join(job.OutDir, job.FileName+".stix.json")
+		scanCfg.STIXPath = filepath.Join(job.OutDir, "report"+".stix.json")
 	}
 	if job.ReportPack {
 		scanCfg.ReportPackPath = filepath.Join(job.OutDir, "pack")
 	}
 
-	result, err := RunConfiguredScan(scanCfg)
-	if err != nil {
-		s.mu.Lock()
-		job.Err = err.Error()
-		job.Done = true
-		s.mu.Unlock()
-		return
-	}
+	return scanCfg
+}
 
-	// HTML (analyst) and PDF (management) reports are rendered explicitly here:
-	// RunConfiguredScan performs the scan but does not emit report files (the CLI
-	// caller normally does that). Generating them lets the web UI offer both as
-	// downloads alongside the machine-readable formats.
-	htmlPath := filepath.Join(job.OutDir, job.FileName+".html")
-	if writeErr := WriteHTMLReport(htmlPath, result); writeErr != nil {
-		htmlPath = ""
-	}
-	pdfPath := filepath.Join(job.OutDir, job.FileName+".pdf")
-	if writeErr := WritePDFReport(pdfPath, result); writeErr != nil {
-		pdfPath = ""
-	}
+type jobMetadata struct {
+	JobID          string `json:"job_id"`
+	Mode           string `json:"mode"`
+	RulePackPolicy string `json:"rule_pack_policy"`
+	RuleStatus     string `json:"rule_status"`
+}
 
-	outputs := make(map[string]string)
-	addOut := func(format, path string) {
-		if path == "" {
-			return
-		}
-		if _, statErr := os.Stat(path); statErr == nil {
-			outputs[format] = path
-		}
+// The caller holds s.mu for jobs that may be updated concurrently.
+func (job *scanJob) metadata() jobMetadata {
+	m := jobMetadata{JobID: job.ID, Mode: job.Mode, RulePackPolicy: "off", RuleStatus: "disabled"}
+	if len(splitPathList(job.RulePaths))+len(splitPathList(job.PluginPaths)) == 0 {
+		return m
 	}
-	addOut("json", scanCfg.JSONPath)
-	addOut("txt", scanCfg.ReportPath)
-	addOut("html", htmlPath)
-	addOut("pdf", pdfPath)
-	addOut("iocs", scanCfg.IOCPath)
-	addOut("yar", scanCfg.YARAPath)
-	addOut("yml", scanCfg.SigmaPath)
-	addOut("stix", scanCfg.STIXPath)
-	if scanCfg.ReportPackPath != "" {
-		if fi, statErr := os.Stat(scanCfg.ReportPackPath); statErr == nil && fi.IsDir() {
-			outputs["pack"] = scanCfg.ReportPackPath
+	m.RulePackPolicy = "on"
+	switch {
+	case !job.Done:
+		m.RuleStatus = "pending"
+	case job.Err != "" || job.Result == nil:
+		m.RuleStatus = "unknown"
+	default:
+		m.RuleStatus = "not_loaded"
+		for _, pack := range job.Result.RulePacks {
+			if pack.RulesLoaded > 0 {
+				m.RuleStatus = "loaded"
+				break
+			}
 		}
 	}
-
-	resultCopy := result
-	s.mu.Lock()
-	job.Result = &resultCopy
-	job.Outputs = outputs
-	job.Done = true
-	s.mu.Unlock()
+	return m
 }
 
 // resultResponse wraps a finished ScanResult with the polling status and the
 // list of downloadable artifacts. The embedded pointer promotes every
 // ScanResult field to the top level of the JSON object.
 type resultResponse struct {
+	Mode               string   `json:"mode"`
 	Status             string   `json:"status"`
 	AvailableDownloads []string `json:"available_downloads"`
+	jobMetadata
 	*ScanResult
+}
+
+// Caller holds s.mu. Published results and output maps are immutable.
+func (job *scanJob) completedResponse() resultResponse {
+	avail := []string{}
+	for _, f := range downloadOrder {
+		if _, ok := job.Outputs[f]; ok {
+			avail = append(avail, f)
+		}
+	}
+	return resultResponse{Mode: job.Mode, Status: "done", AvailableDownloads: avail, jobMetadata: job.metadata(), ScanResult: job.Result}
+}
+
+type comparisonResponse struct {
+	SHA256         string         `json:"sha256"`
+	Mode           string         `json:"mode"`
+	On             resultResponse `json:"on"`
+	Off            resultResponse `json:"off"`
+	RiskScoreDelta int            `json:"risk_score_delta"`
+}
+
+func (s *webServer) compare(id string) (comparisonResponse, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	job := s.jobs[id]
+	if job == nil || job.removing || !job.Done || job.Err != "" || job.Result == nil || job.Result.Hashes.SHA256 == "" {
+		return comparisonResponse{}, false
+	}
+	status := job.metadata().RuleStatus
+	want := "loaded"
+	switch status {
+	case "loaded":
+		want = "disabled"
+	case "disabled":
+	default:
+		return comparisonResponse{}, false
+	}
+	sha := job.Result.Hashes.SHA256
+	var other *scanJob
+	for _, candidate := range s.jobs {
+		if candidate.removing || !candidate.Done || candidate.Err != "" || candidate.Result == nil || candidate.Result.Hashes.SHA256 != sha ||
+			candidate.Mode != job.Mode || candidate.FileName != job.FileName || candidate.Analysis != job.Analysis ||
+			candidate.metadata().RuleStatus != want {
+			continue
+		}
+		if other == nil || candidate.StartedAt.After(other.StartedAt) || (candidate.StartedAt.Equal(other.StartedAt) && candidate.ID > other.ID) {
+			other = candidate
+		}
+	}
+	if other == nil {
+		return comparisonResponse{}, false
+	}
+	on, off := job, other
+	if status == "disabled" {
+		on, off = other, job
+	}
+	return comparisonResponse{SHA256: sha, Mode: job.Mode, On: on.completedResponse(), Off: off.completedResponse(), RiskScoreDelta: on.Result.RiskScore - off.Result.RiskScore}, true
+}
+
+func (s *webServer) comparisonUnavailable(id string) string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	job := s.jobs[id]
+	if job == nil {
+		return "This scan is no longer available or was not found."
+	}
+	if !job.Done || job.Result == nil {
+		return "This scan has no completed result."
+	}
+	status := job.metadata().RuleStatus
+	if status == "not_loaded" {
+		return "The ON scan did not load any rules. Check Detection provenance."
+	}
+	var settingsDiffer bool
+	for _, other := range s.jobs {
+		if other == job || !other.Done || other.Result == nil || job.Result.Hashes.SHA256 == "" || other.Result.Hashes.SHA256 != job.Result.Hashes.SHA256 || other.metadata().RulePackPolicy == job.metadata().RulePackPolicy {
+			continue
+		}
+		if other.Mode != job.Mode || other.FileName != job.FileName || other.Analysis != job.Analysis {
+			settingsDiffer = true
+			continue
+		}
+		if other.metadata().RuleStatus == "not_loaded" {
+			return "The ON scan did not load any rules. Check Detection provenance."
+		}
+	}
+	if settingsDiffer {
+		return "An opposite-setting scan exists, but its mode, filename, or analysis settings differ."
+	}
+	return "No comparable scan is retained. Scan the same file with identical settings and the opposite Rule packs setting."
+}
+
+func (s *webServer) handleCompare(w http.ResponseWriter, r *http.Request) {
+	setCommonHeaders(w)
+	if !s.reserveResponse() {
+		webScanBusy(w)
+		return
+	}
+	defer s.releaseResponse()
+	comparison, ok := s.compare(r.PathValue("id"))
+	if !ok {
+		jsonError(w, s.comparisonUnavailable(r.PathValue("id")), http.StatusNotFound)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(comparison)
 }
 
 // handleResult reports the status of a job, returning the full result once done.
 func (s *webServer) handleResult(w http.ResponseWriter, r *http.Request) {
 	setCommonHeaders(w)
+	if !s.reserveResponse() {
+		webScanBusy(w)
+		return
+	}
+	defer s.releaseResponse()
 	id := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/result/"), "/")
 
 	s.mu.RLock()
 	job, ok := s.jobs[id]
 	var (
 		done     bool
+		queued   bool
 		errStr   string
 		fileName string
 		started  time.Time
-		result   *ScanResult
-		avail    []string
+		metadata jobMetadata
+		response resultResponse
 	)
+	ok = ok && !job.removing
 	if ok {
 		done = job.Done
+		queued = job.Queued
 		errStr = job.Err
 		fileName = job.FileName
 		started = job.StartedAt
-		result = job.Result
+		metadata = job.metadata()
 		if done && errStr == "" {
-			for _, f := range downloadOrder {
-				if _, has := job.Outputs[f]; has {
-					avail = append(avail, f)
-				}
-			}
+			response = job.completedResponse()
 		}
 	}
 	s.mu.RUnlock()
@@ -491,33 +757,32 @@ func (s *webServer) handleResult(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 
 	if !done {
+		status, stage := "scanning", "scanning…"
+		if queued {
+			status, stage = "queued", "waiting for a scan slot…"
+		}
 		w.WriteHeader(http.StatusAccepted)
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"status":    "scanning",
-			"file_name": fileName,
-			"stage":     "scanning…",
-			"elapsed":   time.Since(started).Round(time.Millisecond).String(),
-		})
+		_ = json.NewEncoder(w).Encode(struct {
+			jobMetadata
+			Status   string `json:"status"`
+			FileName string `json:"file_name"`
+			Stage    string `json:"stage"`
+			Elapsed  string `json:"elapsed"`
+		}{metadata, status, fileName, stage, time.Since(started).Round(time.Millisecond).String()})
 		return
 	}
 
 	if errStr != "" {
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"status":    "error",
-			"error":     errStr,
-			"file_name": fileName,
-		})
+		_ = json.NewEncoder(w).Encode(struct {
+			jobMetadata
+			Status   string `json:"status"`
+			Error    string `json:"error"`
+			FileName string `json:"file_name"`
+		}{metadata, "error", errStr, fileName})
 		return
 	}
 
-	if avail == nil {
-		avail = []string{}
-	}
-	_ = json.NewEncoder(w).Encode(resultResponse{
-		Status:             "done",
-		AvailableDownloads: avail,
-		ScanResult:         result,
-	})
+	_ = json.NewEncoder(w).Encode(response)
 }
 
 // handleDownload streams a single generated artifact (or a zipped report pack).
@@ -531,34 +796,33 @@ func (s *webServer) handleDownload(w http.ResponseWriter, r *http.Request) {
 	}
 	id, format := parts[0], parts[1]
 
-	s.mu.RLock()
-	job, ok := s.jobs[id]
-	var path, fileName string
-	if ok {
-		path = job.Outputs[format]
-		fileName = job.FileName
-	}
-	s.mu.RUnlock()
-
-	if !ok {
+	s.mu.Lock()
+	job := s.jobs[id]
+	if job == nil || job.removing {
+		s.mu.Unlock()
 		jsonError(w, "not found", http.StatusNotFound)
 		return
 	}
+	path, fileName := job.Outputs[format], job.FileName
 	if path == "" {
+		s.mu.Unlock()
 		jsonError(w, "unknown or unavailable format", http.StatusNotFound)
 		return
 	}
-
-	if format == "pack" {
-		w.Header().Set("Content-Type", "application/zip")
-		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s.pack.zip"`, fileName))
-		// Headers are committed once the body is written; errors mid-stream
-		// can only be logged, not signaled to the client.
-		if err := zipDir(w, path); err != nil {
-			fmt.Fprintln(os.Stderr, "[flatscan-web] pack stream error:", err)
-		}
+	if s.downloads >= maxWebDownloads {
+		s.mu.Unlock()
+		webScanBusy(w)
 		return
 	}
+	s.downloads++
+	job.readers++
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		s.downloads--
+		job.readers--
+		s.mu.Unlock()
+	}()
 
 	ct := downloadContentType[format]
 	if ct == "" {
@@ -572,7 +836,7 @@ func (s *webServer) handleDownload(w http.ResponseWriter, r *http.Request) {
 	defer f.Close() //nolint:errcheck // read-only handle: Close discards nothing
 
 	w.Header().Set("Content-Type", ct)
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filepath.Base(path)))
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, webDownloadName(fileName, format)))
 	_, _ = io.Copy(w, f)
 }
 
@@ -652,7 +916,7 @@ func safeFileName(name string) string {
 	name = strings.ReplaceAll(name, "\\", "/")
 	base := filepath.Base(name)
 	base = strings.Map(func(r rune) rune {
-		if r < 0x20 || r == 0x7f || r == '"' || r == '/' {
+		if r < 0x20 || r == 0x7f || strings.ContainsRune(`"/:<>|?*`, r) {
 			return -1
 		}
 		return r

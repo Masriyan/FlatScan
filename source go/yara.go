@@ -24,10 +24,13 @@ func RenderYARARule(result ScanResult) string {
 	ruleName := yaraRuleName(result)
 	var b strings.Builder
 	useEntropy := result.Entropy >= 7.0
-	if useEntropy {
-		fmt.Fprintln(&b, `import "math"`)
-		fmt.Fprintln(&b)
+	stringEntries, conditions := yaraPlan(result)
+	for _, module := range []string{"hash", "pe", "math"} {
+		if module == "math" && useEntropy || strings.Contains(strings.Join(conditions, "\n"), module+".") {
+			fmt.Fprintf(&b, "import %q\n", module)
+		}
 	}
+	fmt.Fprintln(&b)
 	fmt.Fprintf(&b, "rule %s {\n", ruleName)
 	fmt.Fprintln(&b, "  meta:")
 	fmt.Fprintln(&b, `    author = "FlatScan by sudo3rs"`)
@@ -43,8 +46,10 @@ func RenderYARARule(result ScanResult) string {
 	if result.PE != nil && result.PE.ImportHash != "" {
 		fmt.Fprintf(&b, "    pe_import_hash = %q\n", result.PE.ImportHash)
 	}
+	if result.PE != nil && result.PE.Imphash != "" {
+		fmt.Fprintf(&b, "    pe_imphash = %q\n", result.PE.Imphash)
+	}
 
-	stringEntries := yaraStringEntries(result)
 	quality, fpRisk := yaraRuleQuality(result, stringEntries)
 	fmt.Fprintf(&b, "    rule_quality_score = %d\n", quality)
 	fmt.Fprintf(&b, "    expected_fp_risk = %s\n", yaraQuote(fpRisk))
@@ -56,11 +61,15 @@ func RenderYARARule(result ScanResult) string {
 	}
 
 	fmt.Fprintln(&b, "  condition:")
-	conditions := yaraConditions(result, stringEntries)
 	if len(conditions) == 0 {
 		fmt.Fprintln(&b, "    false")
 	} else {
 		fileGuard := yaraFileGuard(result, stringEntries)
+		if result.Size > 0 {
+			// Variants of a sample stay in its size range. The floor leaves room
+			// for small scripts that grow.
+			fileGuard += fmt.Sprintf(" and filesize < %dKB", max(result.Size*3/1024+1, 64))
+		}
 		fmt.Fprintf(&b, "    %s and (\n", fileGuard)
 		for i, condition := range conditions {
 			suffix := " or"
@@ -112,8 +121,9 @@ func yaraStringEntries(result ScanResult) []yaraStringEntry {
 		}
 	}
 
-	addGroup("url", filterYARAValues(yaraActionable("url", result.IOCs.URLs), result), "ascii wide", 12)
-	addGroup("dom", filterYARAValues(yaraActionable("domain", result.IOCs.Domains), result), "ascii wide nocase", 12)
+	urls, domains := detectionNetworkValues(result.IOCs)
+	addGroup("url", filterYARAValues(urls, result), "ascii wide", 12)
+	addGroup("dom", filterYARAValues(domains, result), "ascii wide nocase", 12)
 	addGroup("reg", result.IOCs.RegistryKeys, "ascii wide nocase", 8)
 	addGroup("path", append(yaraActionable("windows_path", result.IOCs.WindowsPaths), yaraActionable("unix_path", result.IOCs.UnixPaths)...), "ascii wide nocase", 8)
 	addGroup("str", filterYARAValues(result.SuspiciousStrings, result), "ascii wide nocase", 24)
@@ -124,36 +134,62 @@ func yaraStringEntries(result ScanResult) []yaraStringEntry {
 	return entries
 }
 
-func yaraConditions(result ScanResult, entries []yaraStringEntry) []string {
+// yaraPlan chooses the strings and conditions of the generated rule.
+//
+// Any single URL is specific enough to match on. The other groups are not: one
+// registry path, file path or API name occurs in large numbers of unrelated
+// programs, so they count only in combination. The sample's own SHA-256 is
+// always a condition, which keeps the rule valid when nothing else qualifies.
+func yaraPlan(result ScanResult) ([]yaraStringEntry, []string) {
+	entries := yaraStringEntries(result)
 	counts := map[string]int{}
 	for _, entry := range entries {
 		counts[entry.Group]++
 	}
 	var conditions []string
-	for _, group := range []string{"url", "dom", "reg", "path", "str", "entry"} {
-		count := counts[group]
-		if count == 0 {
-			continue
-		}
-		if group == "str" && count >= 2 {
-			conditions = append(conditions, "2 of ($str*)")
-		} else {
-			conditions = append(conditions, fmt.Sprintf("any of ($%s*)", group))
+	// The file guard references the msix group when it is complete.
+	used := map[string]bool{"msix": counts["msix"] >= 4 && result.FileType == "MSIX/AppX package"}
+	add := func(condition string, groups ...string) {
+		conditions = append(conditions, condition)
+		for _, group := range groups {
+			used[group] = true
 		}
 	}
-	if result.MSIX != nil && counts["msix"] >= 4 {
-		filtered := conditions[:0]
-		for _, condition := range conditions {
-			if condition != "any of ($msix*)" {
-				filtered = append(filtered, condition)
-			}
-		}
-		conditions = filtered
-		if len(conditions) == 0 && counts["entry"] > 0 {
-			conditions = append(conditions, "any of ($entry*)")
+	if len(result.Hashes.SHA256) == 64 {
+		add(fmt.Sprintf("hash.sha256(0, filesize) == %q", strings.ToLower(result.Hashes.SHA256)))
+	}
+	if counts["url"] > 0 {
+		add("any of ($url*)", "url")
+	}
+	if counts["entry"] > 0 {
+		add(fmt.Sprintf("%d of ($entry*)", min(2, counts["entry"])), "entry")
+	}
+	if counts["dom"] >= 2 {
+		add("2 of ($dom*)", "dom")
+	}
+	hasStrings := counts["str"] >= 2
+	for _, group := range []string{"dom", "reg", "path"} {
+		if counts[group] > 0 && hasStrings {
+			add(fmt.Sprintf("(any of ($%s*) and %d of ($str*))", group, max(2, counts["str"]/3)), group, "str")
 		}
 	}
-	return conditions
+	for _, group := range []string{"reg", "path", "str"} {
+		if counts[group] >= 3 {
+			add(fmt.Sprintf("%d of ($%s*)", max(3, (counts[group]*2+2)/3), group), group)
+		}
+	}
+	if hasStrings && result.PE != nil && result.PE.Imphash != "" {
+		add(fmt.Sprintf("(pe.imphash() == %q and 2 of ($str*))", result.PE.Imphash), "str")
+	}
+
+	// YARA rejects a rule that declares a string it never uses.
+	kept := entries[:0]
+	for _, entry := range entries {
+		if used[entry.Group] {
+			kept = append(kept, entry)
+		}
+	}
+	return kept, conditions
 }
 
 func yaraFileGuard(result ScanResult, entries []yaraStringEntry) string {
@@ -167,6 +203,12 @@ func yaraFileGuard(result ScanResult, entries []yaraStringEntry) string {
 		return "uint32(0) == 0x04034b50"
 	case "ZIP container", "APK package", "JAR package", "Office Open XML document":
 		return "uint32(0) == 0x04034b50"
+	case "ELF binary":
+		return "uint32(0) == 0x464c457f"
+	case "PDF document":
+		return "uint32(0) == 0x46445025"
+	case "DEX bytecode":
+		return "uint32(0) == 0x0a786564"
 	default:
 		return "filesize > 0"
 	}
@@ -292,10 +334,12 @@ func isGenericFormatString(value string) bool {
 
 func normalizeYARAString(value string) string {
 	value = strings.TrimSpace(value)
-	value = strings.ReplaceAll(value, "\r", " ")
-	value = strings.ReplaceAll(value, "\n", " ")
-	value = strings.ReplaceAll(value, "\t", " ")
-	value = strings.Join(strings.Fields(value), " ")
+	// Rewriting whitespace would produce a string the sample does not contain,
+	// so keep the part before the first line break, tab or double space.
+	for _, stop := range []string{"\r", "\n", "\t", "  "} {
+		value, _, _ = strings.Cut(value, stop)
+	}
+	value = strings.TrimSpace(value)
 	if len(value) < 5 {
 		return ""
 	}
@@ -357,7 +401,7 @@ func yaraRuleQuality(result ScanResult, entries []yaraStringEntry) (int, string)
 	score += minInt(groups["dom"], 4) * 5
 	score += minInt(groups["str"], 6) * 3
 	if result.PE != nil && result.PE.ImportHash != "" {
-		score += 10 // imphash pin in meta
+		score += 10 // import-hash pin in meta
 	}
 	if result.FileType == "PE executable" || strings.Contains(result.FileType, "package") {
 		score += 8 // a real magic-byte file guard

@@ -2,8 +2,15 @@ package main
 
 import (
 	"fmt"
+	"regexp"
+	"slices"
 	"strings"
 )
+
+// A real onion-service name: 16 (v2) or 56 (v3) base32 characters.
+var onionServiceRe = regexp.MustCompile(`\b(?:[a-z2-7]{16}|[a-z2-7]{56})\.onion\b`)
+
+var encodedCommandRe = regexp.MustCompile(`[ \t][-/]e(?:c|nc|ncodedcommand)?[ \t]+["']?[a-z0-9+/]{20,}`)
 
 type apiPattern struct {
 	Needle   string
@@ -101,10 +108,15 @@ func AnalyzePatternsWithCorpus(result *ScanResult, stringsFound []ExtractedStrin
 		AddFinding(result, "High", "Behavior", "Process injection API chain", "memory allocation, process write, and remote execution APIs are present", 24, 0)
 	}
 	if hasAll(corpus, "loadlibrary", "getprocaddress") && hasAny(corpus, "virtualalloc", "virtualprotect", "ntprotectvirtualmemory") {
-		AddFinding(result, "Medium", "Behavior", "Dynamic API resolution with executable memory", "LoadLibrary/GetProcAddress and memory permission APIs are present", 12, 0)
+		// Every MSVC, Go and Rust runtime imports this combination, so it is
+		// context for other findings rather than a signal of its own.
+		AddFinding(result, "Low", "Behavior", "Dynamic API resolution with executable memory", "LoadLibrary/GetProcAddress and memory permission APIs are present", 3, 0)
 	}
-	if hasAny(corpus, "isdebuggerpresent", "checkremotedebuggerpresent", "ntqueryinformationprocess", "outputdebugstring") {
-		AddFinding(result, "Medium", "Evasion", "Anti-debugging reference", "debugger detection strings or APIs are present", 10, 0)
+	if hasAny(corpus, "checkremotedebuggerpresent", "ntqueryinformationprocess", "ntsetinformationthread") {
+		AddFinding(result, "Medium", "Evasion", "Anti-debugging reference", "remote-debugger or NT process-information debugger checks are present", 10, 0)
+	} else if hasAny(corpus, "isdebuggerpresent", "outputdebugstring") {
+		// The Visual C++ runtime imports both for its own crash handling.
+		AddFinding(result, "Low", "Evasion", "Anti-debugging reference", "IsDebuggerPresent or OutputDebugString is referenced; the standard C runtime also imports these", 2, 0)
 	}
 	if hasAny(corpus, "vmware", "vboxservice", "virtualbox", "qemu", "xenservice", "wireshark", "procmon", "processhacker", "x64dbg", "ollydbg") {
 		AddFindingDetailed(result, "Medium", "Evasion", "Sandbox or analyst tool awareness", "virtualization, debugger, or analyst tool strings are present", 11, 0, "Defense Evasion", "Virtualization/Sandbox Evasion (T1497)", "Run the sample in an isolated lab with VM artifact controls varied, and correlate with dynamic anti-analysis behavior.")
@@ -112,7 +124,12 @@ func AnalyzePatternsWithCorpus(result *ScanResult, stringsFound []ExtractedStrin
 	if hasAny(corpus, "ven_vmware", "vmware tools", "vbox_", "virtualbox") && hasAny(corpus, "hardware\\acpi", "currentcontrolset\\enum", "software\\vmware") {
 		AddFindingDetailed(result, "High", "Evasion", "Explicit VM fingerprinting registry checks", "VMware or VirtualBox registry/device identifiers are embedded", 20, 0, "Defense Evasion", "Virtualization/Sandbox Evasion (T1497)", "Treat VM-check strings as an anti-analysis signal; repeat dynamic analysis with hardened sandbox artifacts.")
 	}
-	if hasAny(corpus, "amsi", "amsiscanbuffer", "etweventwrite", "disableantispyware", "add-mppreference", "set-mppreference") {
+	// Bare "amsi" is a substring of the Unicode script names "Siddham" +
+	// "Sinhala"/"SignWriting" as Go and Rust lay them out, so it matched every
+	// binary carrying those tables. EtwEventWrite alone is ordinary telemetry;
+	// patching it also needs a way to make its code page writable.
+	if hasAnyWord(corpus, "amsi") || hasAny(corpus, "amsiscanbuffer", "amsiinitfailed", "amsiutils", "amsicontext", "disableantispyware", "add-mppreference", "set-mppreference") ||
+		hasAny(corpus, "etweventwrite") && hasAny(corpus, "virtualprotect", "ntprotectvirtualmemory") {
 		AddFindingDetailed(result, "High", "Evasion", "Security tooling bypass indicator", "AMSI, ETW, or Microsoft Defender bypass strings are present", 20, 0, "Defense Evasion", "Impair Defenses (T1562)", "Review endpoint telemetry for security tool tampering around first execution time.")
 	}
 	if hasAny(corpus, "urldownloadtofile", "winhttpopen", "internetopen", "downloadstring", "webclient") && (len(result.IOCs.URLs) > 0 || len(result.IOCs.Domains) > 0 || len(result.IOCs.IPv4) > 0) {
@@ -121,8 +138,19 @@ func AnalyzePatternsWithCorpus(result *ScanResult, stringsFound []ExtractedStrin
 	// "bot" goes through hasAnyWord, plus its distinctive compounds: as a bare
 	// substring it matched "both"/"bottom" in ordinary binaries and fired this
 	// finding on clean system utilities.
-	if len(result.IOCs.URLs) > 0 && (hasAny(corpus, "user-agent", "gate.php", "/api/", "telegram", "discord.com/api/webhooks", "botnet", "bot_id", "bot_token", "botid") ||
-		hasAnyWord(corpus, "bot")) {
+	//
+	// "user-agent", "/api/", "telegram" and "bot" describe any HTTP client, so
+	// two of them are required where one specific marker is enough.
+	generic := 0
+	for _, present := range []bool{
+		hasAny(corpus, "user-agent"), hasAny(corpus, "/api/"), hasAnyWord(corpus, "telegram"), hasAnyWord(corpus, "bot"),
+	} {
+		if present {
+			generic++
+		}
+	}
+	if len(result.IOCs.URLs) > 0 && (generic >= 2 ||
+		hasAny(corpus, "gate.php", "api.telegram.org/bot", "discord.com/api/webhooks", "botnet", "bot_id", "bot_token", "botid")) {
 		AddFindingDetailed(result, "Medium", "Network", "Command-and-control style network strings", "URLs appear alongside bot, API, webhook, or user-agent strings", 12, 0, "Command and Control", "Web Service (T1102)", "Review HTTP telemetry for the listed URLs and any adjacent API/webhook traffic.")
 	}
 	if webhook := firstMatchingURL(result.IOCs.URLs, "discord.com/api/webhooks", "discordapp.com/api/webhooks"); webhook != "" {
@@ -131,19 +159,29 @@ func AnalyzePatternsWithCorpus(result *ScanResult, stringsFound []ExtractedStrin
 	if hasAny(corpus, "discordapp.com/api/v8/users/@me", "discord.com/api/v", "cdn.discordapp.com/avatars") && hasAny(corpus, "token", "authorization", "webhook", "avatar") {
 		AddFindingDetailed(result, "High", "Credential Access", "Discord account/API access indicators", "Discord user API/avatar/webhook strings are embedded", 18, 0, "Credential Access", "Credentials from Web Browsers (T1555.003)", "Reset exposed Discord tokens and hunt for unauthorized API calls from affected hosts.")
 	}
-	if !isAndroidPackage(*result) && hasAny(corpus, "hkey_current_user\\software\\microsoft\\windows\\currentversion\\run", "hklm\\software\\microsoft\\windows\\currentversion\\run", "software\\microsoft\\windows\\currentversion\\run", "createservice", "schtasks", "\\startup\\") {
+	if !isAndroidPackage(*result) && result.FileType != "ELF binary" && result.FileType != "Mach-O binary" && hasAny(corpus, "hkey_current_user\\software\\microsoft\\windows\\currentversion\\run", "hklm\\software\\microsoft\\windows\\currentversion\\run", "software\\microsoft\\windows\\currentversion\\run", "createservice", "schtasks", "\\startup\\") {
 		AddFindingDetailed(result, "High", "Persistence", "Windows persistence indicator", "Run keys, service creation, scheduled task, or startup folder strings are present", 20, 0, "Persistence", "Registry Run Keys / Startup Folder (T1547.001)", "Inspect Run keys, services, scheduled tasks, and startup directories on systems where this file executed.")
 	}
-	if !isAndroidPackage(*result) && hasAny(corpus, "/etc/cron", "crontab", "/etc/systemd/system", "authorized_keys", "ld_preload", ".bashrc", ".profile") {
+	if !isAndroidPackage(*result) && result.FileType != "PE executable" && hasAny(corpus, "/etc/cron", "crontab", "/etc/systemd/system", "authorized_keys", "ld_preload", "/etc/ld.so.preload", ".bashrc", "/.profile") {
 		AddFinding(result, "Medium", "Persistence", "Linux persistence indicator", "cron, systemd, SSH, preload, or shell profile paths are present", 12, 0)
 	}
-	if hasAny(corpus, "powershell") && hasAny(corpus, "-enc", "-encodedcommand", "frombase64string", "downloadstring", "invoke-expression", " iex ") {
+	// "-enc" is matched with its base64 argument: on its own it is a substring
+	// of "--encoding" and "content-encoding".
+	if hasAny(corpus, "powershell") && (hasAny(corpus, "-encodedcommand", "frombase64string", "downloadstring", "invoke-expression", " iex ") ||
+		encodedCommandRe.MatchString(corpus)) {
 		AddFinding(result, "High", "Script", "Suspicious PowerShell execution", "PowerShell appears with encoded command or download/execution terms", 22, 0)
 	}
 	if hasAny(corpus, "wscript.shell", "activexobject", "mshta", "rundll32", "regsvr32", "javascript:eval", "fromcharcode", "unescape(") {
 		AddFinding(result, "Medium", "Script", "Suspicious script execution or obfuscation", "script host, LOLBin, eval, or character-code obfuscation strings are present", 13, 0)
 	}
-	if hasAny(corpus, "your files have been encrypted", "decrypt your files", "recover your files", "bitcoin", "monero", ".onion") && hasAny(corpus, "encrypt", "decrypt", "ransom", ".locked", ".encrypted") {
+	// A currency or onion-service name next to the word "encrypt" describes most
+	// wallets, browsers and crypto libraries. Without a ransom-note phrase it
+	// needs an actual ransom marker beside it.
+	if hasAny(corpus, "your files have been encrypted", "decrypt your files", "recover your files") && hasAny(corpus, "encrypt", "decrypt", "ransom", ".locked", ".encrypted") ||
+		// Payment infrastructure next to the Windows encryption API. WannaCry's
+		// main binary carries only this: the note itself is in an encrypted archive.
+		(strings.Contains(corpus, ".onion") && onionServiceRe.MatchString(corpus) || slices.ContainsFunc(result.IOCs.CryptoWallets, isBitcoinAddress)) && hasAny(corpus, "cryptencrypt", "cryptgenkey", "cryptimportkey", "bcryptencrypt") ||
+		hasAny(corpus, "bitcoin", "monero", ".onion") && (hasAnyWord(corpus, "ransom", "ransomware") || hasAny(corpus, "your files", "decryption key", "decryptor")) {
 		AddFinding(result, "High", "Ransomware", "Ransomware-style strings", "encryption, payment, recovery, or onion-service terms are present", 24, 0)
 	}
 	// Cryptocurrency wallet-file targeting is a distinct, specific signal (kept
@@ -154,7 +192,9 @@ func AnalyzePatternsWithCorpus(result *ScanResult, stringsFound []ExtractedStrin
 	if hasAny(corpus, "wallet.dat", "\\wallet\\", "electrum", "exodus\\", "metamask", "ledgerlive", "atomic\\wallet") {
 		AddFinding(result, "Medium", "Credential Access", "Cryptocurrency wallet file targeting", "references to wallet files or wallet applications are present", 14, 0)
 	}
-	if hasAny(corpus, "\"encrypted_key\"", "encrypted_key", "decryptwithkey", "unable to decrypt") && hasAny(corpus, "bcryptdecrypt", "cryptunprotectdata", "dpapi", "decrypt") {
+	// Both halves must be specific: "unable to decrypt" used to satisfy each
+	// side by itself, and "encrypted_key" is also an OpenSSL/XML-Enc field name.
+	if hasAny(corpus, "encrypted_key", "decryptwithkey", "os_crypt") && hasAny(corpus, "bcryptdecrypt", "cryptunprotectdata", "dpapi") {
 		AddFindingDetailed(result, "High", "Credential Access", "Chromium credential decryption workflow", "encrypted_key and Windows crypto/decrypt routines are referenced", 26, 0, "Credential Access", "Credentials from Web Browsers (T1555.003)", "Assume browser secrets may be targeted; rotate passwords/tokens and inspect browser Login Data, Cookies, and Local State access telemetry.")
 	}
 	// MPRESS is matched by its real section names (.mpress1/.mpress2, as in
@@ -173,12 +213,23 @@ func AnalyzePatternsWithCorpus(result *ScanResult, stringsFound []ExtractedStrin
 	if hasAny(corpus, "vssadmin delete", "wmic shadowcopy delete", "bcdedit /set", "recoveryenabled no", "ignoreallfailures") {
 		AddFindingDetailed(result, "High", "Wiper", "Shadow copy / recovery deletion", "shadow copy deletion or boot recovery tampering strings are present", 28, 0, "Impact", "Inhibit System Recovery (T1490)", "Investigate for backup store tampering and snapshot deletions on affected hosts.")
 	}
-	if hasAny(corpus, "deviceiocontrol", "ioctl_disk") && hasAny(corpus, "setendoffile", "ntsetinformationfile", "delete_on_close") {
-		AddFindingDetailed(result, "High", "Wiper", "Low-level disk write / file deletion API chain", "DeviceIoControl and file-deletion APIs are combined", 26, 0, "Impact", "Data Destruction (T1485)", "Check for disk sector writes or mass file deletions on affected hosts.")
+	// DeviceIoControl and SetEndOfFile are in the Go runtime, SQLite and most
+	// file utilities. Writing to a raw disk needs a handle to one.
+	// Raw-disk access with plain writes is also what disk and VM tools do, so on
+	// its own it is reported at a lower weight.
+	rawDisk := hasAny(corpus, "ioctl_disk", "\\\\.\\physicaldrive", "\\device\\harddisk")
+	deviceControl := hasAny(corpus, "deviceiocontrol", "ioctl_disk")
+	if rawDisk && deviceControl && hasAny(corpus, "setendoffile", "ntsetinformationfile", "delete_on_close") {
+		AddFindingDetailed(result, "High", "Wiper", "Low-level disk write / file deletion API chain", "raw disk access and file-deletion APIs are combined", 26, 0, "Impact", "Data Destruction (T1485)", "Check for disk sector writes or mass file deletions on affected hosts.")
+	} else if rawDisk && (deviceControl || hasAny(corpus, "writefile")) {
+		AddFindingDetailed(result, "Medium", "Impact", "Raw disk access capability", "a physical-drive path or disk control code appears with file-write or device-control APIs", 10, 0, "Impact", "Disk Wipe (T1561)", "Confirm whether the program is a disk, backup, or virtualization tool; otherwise check for boot-sector modification.")
 	}
 
 	// Cryptominer indicators
-	if hasAny(corpus, "stratum+tcp", "stratum+ssl", "pool.", "xmrig", "donate.v2.xmrig", "nicehash") {
+	//
+	// Pool hosts are named explicitly. The previous bare "pool." matched
+	// sync/pool.go in every Go binary and mempool/threadpool source paths.
+	if hasAny(corpus, "stratum+tcp", "stratum+ssl", "stratum2+tcp", "xmrig", "nicehash", "minexmr", "supportxmr", "moneroocean", "nanopool.org", "hashvault.pro", "2miners.com", "f2pool.com") {
 		AddFindingDetailed(result, "High", "Cryptominer", "Mining pool connection strings", "stratum protocol, pool, or miner strings are present", 26, 0, "Impact", "Resource Hijacking (T1496)", "Block outbound stratum protocol connections and scan for miner process artifacts.")
 	}
 	if hasAny(corpus, "cuda.dll", "opencl.dll", "nvml.dll", "libcuda", "hashrate", "cryptonight", "randomx") {

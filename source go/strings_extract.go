@@ -12,17 +12,20 @@ type ExtractedString struct {
 }
 
 func ExtractStrings(data []byte, minLen, limit int) ([]ExtractedString, int, bool) {
-	var results []ExtractedString
+	// The two encodings are collected separately and then share the limit. With
+	// one shared list the ASCII pass, which runs first, could use the whole
+	// limit, and a large binary then reported no UTF-16 strings at all.
+	var ascii, wide []ExtractedString
 	total := 0
-	truncated := false
-
 	add := func(value string, offset int64, encoding string) {
 		total++
-		if len(results) >= limit {
-			truncated = true
-			return
+		list := &ascii
+		if encoding != "ascii" {
+			list = &wide
 		}
-		results = append(results, ExtractedString{Value: value, Offset: offset, Encoding: encoding})
+		if len(*list) < limit {
+			*list = append(*list, ExtractedString{Value: value, Offset: offset, Encoding: encoding})
+		}
 	}
 
 	// ASCII string extraction — direct slice indexing avoids per-string
@@ -58,6 +61,16 @@ func ExtractStrings(data []byte, minLen, limit int) ([]ExtractedString, int, boo
 			}
 		}
 	}
+
+	if len(ascii)+len(wide) > limit {
+		// A quarter is reserved for UTF-16; either side may use what the other
+		// leaves free.
+		wideShare := min(len(wide), max(limit/4, limit-len(ascii)))
+		wide = wide[:wideShare]
+		ascii = ascii[:min(len(ascii), limit-wideShare)]
+	}
+	results := append(ascii, wide...)
+	truncated := total > len(results)
 
 	sort.SliceStable(results, func(i, j int) bool {
 		return results[i].Offset < results[j].Offset

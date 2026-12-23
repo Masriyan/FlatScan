@@ -24,6 +24,11 @@ type Finding struct {
 	// findings set them explicitly. See correlation.go.
 	Confidence    int `json:"confidence,omitempty"`
 	EvidenceCount int `json:"evidence_count,omitempty"`
+	// ScoreGroup names the shared evidence this finding rests on. Only the
+	// highest-scoring finding of a group adds to the risk score; the others are
+	// marked ScoreSuperseded. See score_groups.go.
+	ScoreGroup      string `json:"score_group,omitempty"`
+	ScoreSuperseded bool   `json:"score_superseded,omitempty"`
 }
 
 type IOCSet struct {
@@ -89,8 +94,12 @@ type IOCSuppression struct {
 type DecodedArtifact struct {
 	Encoding string `json:"encoding"`
 	Source   string `json:"source"`
-	Preview  string `json:"preview"`
-	IOCs     IOCSet `json:"iocs,omitempty"`
+	// Offset is where the outermost encoded value starts in the file, and Chain
+	// lists every transformation applied since, outermost first.
+	Offset  int64    `json:"offset,omitempty"`
+	Chain   []string `json:"chain,omitempty"`
+	Preview string   `json:"preview"`
+	IOCs    IOCSet   `json:"iocs,omitempty"`
 }
 
 type FunctionHit struct {
@@ -137,15 +146,18 @@ type AnalysisProfile struct {
 // config-extractor framework (config_family.go), keyed to the detected family
 // where one is identified.
 type MalwareConfig struct {
-	Family     string   `json:"family,omitempty"`
-	C2         []string `json:"c2,omitempty"`
-	Mutexes    []string `json:"mutexes,omitempty"`
-	BotTokens  []string `json:"bot_tokens,omitempty"`
-	Webhooks   []string `json:"webhooks,omitempty"`
-	Wallets    []string `json:"wallets,omitempty"`
-	CampaignID []string `json:"campaign_id,omitempty"`
-	BuildID    []string `json:"build_id,omitempty"`
-	Version    []string `json:"version,omitempty"`
+	Family string   `json:"family,omitempty"`
+	C2     []string `json:"c2,omitempty"`
+	// NetworkObservables are endpoints found in a file with no independent
+	// evidence of malicious behavior. They are listed here instead of under C2.
+	NetworkObservables []string `json:"network_observables,omitempty"`
+	Mutexes            []string `json:"mutexes,omitempty"`
+	BotTokens          []string `json:"bot_tokens,omitempty"`
+	Webhooks           []string `json:"webhooks,omitempty"`
+	Wallets            []string `json:"wallets,omitempty"`
+	CampaignID         []string `json:"campaign_id,omitempty"`
+	BuildID            []string `json:"build_id,omitempty"`
+	Version            []string `json:"version,omitempty"`
 }
 
 // EnrichmentMatch records a hit of one of the sample's indicators against the
@@ -167,14 +179,17 @@ type EntropyRegion struct {
 }
 
 type PEInfo struct {
-	Machine            string        `json:"machine,omitempty"`
-	Timestamp          string        `json:"timestamp,omitempty"`
-	Subsystem          string        `json:"subsystem,omitempty"`
-	ImageBase          string        `json:"image_base,omitempty"`
-	EntryPoint         string        `json:"entry_point,omitempty"`
-	ManagedRuntime     bool          `json:"managed_runtime"`
-	Imports            []string      `json:"imports,omitempty"`
+	Machine        string   `json:"machine,omitempty"`
+	Timestamp      string   `json:"timestamp,omitempty"`
+	Subsystem      string   `json:"subsystem,omitempty"`
+	ImageBase      string   `json:"image_base,omitempty"`
+	EntryPoint     string   `json:"entry_point,omitempty"`
+	ManagedRuntime bool     `json:"managed_runtime"`
+	Imports        []string `json:"imports,omitempty"`
+	// ImportHash is FlatScan's own hash of the sorted import list. Imphash is
+	// the standard value shared with VirusTotal, YARA and pefile.
 	ImportHash         string        `json:"import_hash,omitempty"`
+	Imphash            string        `json:"imphash,omitempty"`
 	Sections           []SectionInfo `json:"sections,omitempty"`
 	HasCertificate     bool          `json:"has_certificate"`
 	OverlayOffset      int64         `json:"overlay_offset,omitempty"`

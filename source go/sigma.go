@@ -44,24 +44,21 @@ func RenderSigmaRule(result ScanResult) string {
 		fmt.Fprintln(&b, "  product: android")
 		fmt.Fprintln(&b, "  category: application")
 	} else {
-		fmt.Fprintln(&b, "  product: generic")
 		fmt.Fprintln(&b, "  category: process_creation")
+		if product := sigmaProduct(result); product != "" {
+			fmt.Fprintf(&b, "  product: %s\n", product)
+		}
 	}
 	fmt.Fprintln(&b, "detection:")
-	// A rule with no selection block is invalid Sigma, so emit a filename
-	// fallback when nothing else matched. The generated condition below uses the
-	// "1 of selection_*" wildcard, which covers selection_fallback too — the
-	// count is not needed after this point.
-	if writeSigmaSelections(&b, result) == 0 {
+	conditions := writeSigmaSelections(&b, result)
+	if len(conditions) == 0 {
+		// A rule without a selection is invalid Sigma. The file name is only
+		// used here, because it is attacker-chosen and often generic.
 		fmt.Fprintln(&b, "  selection_fallback:")
-		fmt.Fprintf(&b, "    Image|endswith: %s\n", sigmaQuote(result.FileName))
+		fmt.Fprintf(&b, "    Image|endswith: %s\n", sigmaQuote(sigmaPathSeparator(result)+result.FileName))
+		conditions = append(conditions, "selection_fallback")
 	}
-	filterCount := writeSigmaFilters(&b, result)
-	condition := "1 of selection_*"
-	if filterCount > 0 {
-		condition += " and not 1 of filter_*"
-	}
-	fmt.Fprintf(&b, "  condition: %s\n", condition)
+	fmt.Fprintf(&b, "  condition: %s\n", strings.Join(conditions, " or "))
 	fmt.Fprintln(&b, "fields:")
 	for _, field := range sigmaFields(result) {
 		fmt.Fprintf(&b, "  - %s\n", field)
@@ -71,98 +68,138 @@ func RenderSigmaRule(result ScanResult) string {
 		fmt.Fprintf(&b, "  - %s\n", sigmaQuote(fp))
 	}
 	fmt.Fprintf(&b, "level: %s\n", sigmaLevel(result.RiskScore))
+	writeSigmaDNSRule(&b, result)
 	return b.String()
 }
 
-func writeSigmaSelections(b *strings.Builder, result ScanResult) int {
-	count := 0
-	archiveRule := (isArchiveLike(result) || result.MSIX != nil) && result.APK == nil
+// sigmaProduct names the platform the sample runs on, or "" when the file type
+// does not say.
+func sigmaProduct(result ScanResult) string {
+	switch result.FileType {
+	case "PE executable", "PowerShell script", "Windows shortcut", "MSIX/AppX package", "Batch script", "VBScript":
+		return "windows"
+	case "ELF binary":
+		return "linux"
+	case "Mach-O binary":
+		return "macos"
+	}
+	return ""
+}
+
+func sigmaPathSeparator(result ScanResult) string {
+	switch sigmaProduct(result) {
+	case "windows":
+		return `\`
+	case "":
+		return ""
+	}
+	return "/"
+}
+
+// writeSigmaDNSRule appends a second document for the sample's domains. Domain
+// lookups appear in DNS telemetry, not in process-creation events, so they need
+// their own log source.
+func writeSigmaDNSRule(b *strings.Builder, result ScanResult) {
+	_, domains := detectionNetworkValues(result.IOCs)
+	if len(domains) == 0 || result.APK != nil {
+		return
+	}
+	level := sigmaLevel(result.RiskScore)
+	if level == "critical" {
+		level = "high" // a static domain string is unverified infrastructure
+	}
+	sum := sha256.Sum256([]byte("dns|" + sigmaDeterministicID(result)))
+	seed := hex.EncodeToString(sum[:])
+	fmt.Fprintln(b, "---")
+	fmt.Fprintf(b, "title: %s\n", sigmaQuote("FlatScan Hunt - DNS - "+nonEmpty(result.FileName, "sample")))
+	fmt.Fprintf(b, "id: %s\n", sigmaQuote(fmt.Sprintf("%s-%s-%s-%s-%s", seed[0:8], seed[8:12], seed[12:16], seed[16:20], seed[20:32])))
+	fmt.Fprintln(b, "status: experimental")
+	fmt.Fprintf(b, "description: %s\n", sigmaQuote("DNS lookups for domains found statically in the sample. Validate ownership before blocking."))
+	fmt.Fprintln(b, "references:")
+	fmt.Fprintln(b, "  - https://github.com/Masriyan/FlatScan")
+	fmt.Fprintln(b, "author: FlatScan by sudo3rs")
+	fmt.Fprintf(b, "date: %s\n", time.Now().UTC().Format("2006-01-02"))
+	fmt.Fprintln(b, "logsource:")
+	fmt.Fprintln(b, "  category: dns_query")
+	fmt.Fprintln(b, "detection:")
+	fmt.Fprintln(b, "  selection_exact:")
+	fmt.Fprintln(b, "    QueryName:")
+	for _, domain := range firstStrings(domains, 20) {
+		fmt.Fprintf(b, "      - %s\n", sigmaQuote(domain))
+	}
+	fmt.Fprintln(b, "  selection_subdomain:")
+	fmt.Fprintln(b, "    QueryName|endswith:")
+	for _, domain := range firstStrings(domains, 20) {
+		fmt.Fprintf(b, "      - %s\n", sigmaQuote("."+domain))
+	}
+	fmt.Fprintln(b, "  condition: 1 of selection_*")
+	fmt.Fprintln(b, "falsepositives:")
+	fmt.Fprintln(b, "  - \"Legitimate services on the same domain\"")
+	fmt.Fprintf(b, "level: %s\n", level)
+}
+
+// writeSigmaSelections writes the selection blocks and returns the condition
+// terms, which are joined with "or". Each term must be able to stand alone.
+//
+// Strings from inside the binary are deliberately not matched against
+// CommandLine: they are file content and do not appear in process arguments.
+func writeSigmaSelections(b *strings.Builder, result ScanResult) []string {
+	var conditions []string
+	list := func(name, field string, values []string) {
+		fmt.Fprintf(b, "  %s:\n    %s:\n", name, field)
+		for _, value := range values {
+			fmt.Fprintf(b, "      - %s\n", sigmaQuote(value))
+		}
+	}
 	if result.Hashes.SHA256 != "" {
 		fmt.Fprintln(b, "  selection_hash:")
 		fmt.Fprintf(b, "    Hashes|contains: %s\n", sigmaQuote(result.Hashes.SHA256))
-		count++
+		conditions = append(conditions, "selection_hash")
 	}
 	if len(result.IOCs.PEHashes) > 0 {
-		fmt.Fprintln(b, "  selection_payload_hashes:")
-		fmt.Fprintln(b, "    Hashes|contains:")
+		var hashes []string
 		for _, peHash := range firstPEHashes(result.IOCs.PEHashes, 20) {
-			fmt.Fprintf(b, "      - %s\n", sigmaQuote(peHash.SHA256))
+			hashes = append(hashes, peHash.SHA256)
 		}
+		list("selection_payload_hashes", "Hashes|contains", hashes)
 		fmt.Fprintln(b, "  # Analyst note: payload hash matches are high-confidence pivots for extracted embedded executables.")
-		count++
+		conditions = append(conditions, "selection_payload_hashes")
 	}
-	if result.FileName != "" && !archiveRule {
-		fmt.Fprintln(b, "  selection_filename:")
-		fmt.Fprintf(b, "    Image|endswith: %s\n", sigmaQuote(result.FileName))
-		count++
-	}
-	if archiveRule {
-		patterns := payloadImagePatterns(result)
-		if len(patterns) > 0 {
-			fmt.Fprintln(b, "  selection_payload_image:")
-			fmt.Fprintln(b, "    Image|endswith:")
-			for _, pattern := range firstStrings(patterns, 30) {
-				fmt.Fprintf(b, "      - %s\n", sigmaQuote(pattern))
-			}
+	if (isArchiveLike(result) || result.MSIX != nil) && result.APK == nil {
+		if patterns := payloadImagePatterns(result); len(patterns) > 0 {
+			list("selection_payload_image", "Image|endswith", firstStrings(patterns, 30))
 			fmt.Fprintln(b, "  # Analyst note: payload image selections are medium-confidence and should be paired with hash or package-delivery context.")
-			count++
+			// The path filters qualify this name match only. Applied to the
+			// whole rule they also suppressed exact hash matches.
+			if writeSigmaFilters(b, result) > 0 {
+				conditions = append(conditions, "(selection_payload_image and not 1 of filter_*)")
+			} else {
+				conditions = append(conditions, "selection_payload_image")
+			}
 		}
-		return count
-	}
-	networkValues := firstStrings(append(append([]string{}, result.IOCs.URLs...), result.IOCs.Domains...), 20)
-	if len(networkValues) > 0 {
-		fmt.Fprintln(b, "  selection_network_iocs:")
-		fmt.Fprintln(b, "    CommandLine|contains:")
-		for _, value := range networkValues {
-			fmt.Fprintf(b, "      - %s\n", sigmaQuote(value))
-		}
-		count++
-	}
-	stringValues := firstStrings(result.SuspiciousStrings, 20)
-	if len(stringValues) > 0 {
-		fmt.Fprintln(b, "  selection_static_strings:")
-		fmt.Fprintln(b, "    CommandLine|contains:")
-		for _, value := range stringValues {
-			fmt.Fprintf(b, "      - %s\n", sigmaQuote(value))
-		}
-		count++
+		return conditions
 	}
 	if result.APK != nil {
 		if result.APK.PackageName != "" {
 			fmt.Fprintln(b, "  selection_android_package:")
 			fmt.Fprintf(b, "    PackageName: %s\n", sigmaQuote(result.APK.PackageName))
-			count++
+			conditions = append(conditions, "selection_android_package")
 		}
 		permissions := firstStrings(androidPermissionNames(result.APK.Permissions), 20)
-		if len(permissions) > 0 {
-			fmt.Fprintln(b, "  selection_android_permissions:")
-			fmt.Fprintln(b, "    Permissions|contains:")
-			for _, permission := range permissions {
-				fmt.Fprintf(b, "      - %s\n", sigmaQuote(permission))
-			}
-			count++
-		}
 		components := firstStrings(androidComponentNames(result.APK.ExportedComponents), 20)
-		if len(components) > 0 {
-			fmt.Fprintln(b, "  selection_android_exported_components:")
-			fmt.Fprintln(b, "    ComponentName|contains:")
-			for _, component := range components {
-				fmt.Fprintf(b, "      - %s\n", sigmaQuote(component))
-			}
-			count++
+		if len(permissions) > 0 && len(components) > 0 {
+			// Each of these alone describes a large share of all applications.
+			list("selection_android_permissions", "Permissions|contains", permissions)
+			list("selection_android_exported_components", "ComponentName|contains", components)
+			conditions = append(conditions, "(selection_android_permissions and selection_android_exported_components)")
 		}
+		return conditions
 	}
-	apiValues := firstStrings(androidAPIIndicators(result.DEXFiles), 20)
-	if len(apiValues) > 0 {
-		fmt.Fprintln(b, "  selection_android_api_indicators:")
-		fmt.Fprintln(b, "    CommandLine|contains:")
-		for _, value := range apiValues {
-			fmt.Fprintf(b, "      - %s\n", sigmaQuote(value))
-		}
-		count++
+	if urls, _ := detectionNetworkValues(result.IOCs); len(urls) > 0 {
+		list("selection_network_iocs", "CommandLine|contains", firstStrings(urls, 20))
+		conditions = append(conditions, "selection_network_iocs")
 	}
-	_ = count
-	return count
+	return conditions
 }
 
 func writeSigmaFilters(b *strings.Builder, result ScanResult) int {

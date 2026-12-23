@@ -25,7 +25,7 @@ const webUIHTML = `<!DOCTYPE html>
 :root{
   --bg:#0e0f13; --surface:#15171d; --surface2:#1b1e26; --raise:#212530;
   --border:#272b36; --border2:#39404f;
-  --text:#e6e8ef; --muted:#9aa0b0; --faint:#727888;
+  --text:#e6e8ef; --muted:#9aa0b0; --faint:#878d9d;
   --red:#ff6b6b; --amber:#ffb454; --green:#4ade80; --blue:#60a5fa;
   --purple:#c4a2ff; --teal:#2dd4bf;
   --red-bg:rgba(255,107,107,.12); --amber-bg:rgba(255,180,84,.12);
@@ -51,7 +51,7 @@ const webUIHTML = `<!DOCTYPE html>
 :root[data-theme="light"]{
   --bg:#f5f6f8; --surface:#ffffff; --surface2:#eef0f4; --raise:#e6e9ef;
   --border:#dde1e9; --border2:#c3cad7;
-  --text:#12141a; --muted:#565d6e; --faint:#7d8494;
+  --text:#12141a; --muted:#565d6e; --faint:#666d7d;
   --red:#c62828; --amber:#9a5b00; --green:#1b7f3b; --blue:#1d4ed8;
   --purple:#6d28d9; --teal:#0f766e;
   --red-bg:rgba(198,40,40,.09); --amber-bg:rgba(154,91,0,.10);
@@ -125,6 +125,7 @@ button{font-family:inherit;font-size:inherit;color:inherit}
 .opt{display:flex;justify-content:space-between;align-items:center;gap:14px;padding:7px 9px;border-radius:6px;
   cursor:pointer;background:none;border:none;width:100%;text-align:left}
 .opt:hover{background:var(--surface2)}
+#bar > .opt{width:auto;white-space:nowrap;border:1px solid var(--border2)}
 .opt .name{font-family:var(--mono);font-size:12px}
 .opt .state{font-size:11px;color:var(--faint);font-family:var(--mono)}
 .opt.on .state{color:var(--green)}
@@ -155,6 +156,7 @@ button{font-family:inherit;font-size:inherit;color:inherit}
 .provbar{display:flex;height:9px;border-radius:5px;overflow:hidden;background:var(--surface2);
   border:1px solid var(--border)}
 .provbar>button{height:100%;border:none;padding:0;cursor:pointer;transition:filter .12s;min-width:3px}
+.provbar>button+button{border-left:1px solid var(--surface)}
 .provbar>button:hover{filter:brightness(1.35)}
 .provbar>button.dim{opacity:.28}
 .provkeys{display:flex;flex-wrap:wrap;gap:6px;margin-top:9px}
@@ -245,12 +247,21 @@ button{font-family:inherit;font-size:inherit;color:inherit}
 
 /* indicators */
 .iocgrid{display:flex;flex-direction:column;gap:4px}
-.iocrow{display:grid;grid-template-columns:22px 1fr auto;gap:10px;align-items:center;padding:7px 11px;
+.iocrow{display:grid;grid-template-columns:22px minmax(0,1fr) auto auto;gap:4px 12px;align-items:center;padding:7px 11px;
   background:var(--surface);border:1px solid var(--border);border-radius:7px;font-family:var(--mono);font-size:12.5px}
 .iocrow:hover{border-color:var(--border2)}
 .iocrow input{accent-color:var(--teal);width:14px;height:14px;cursor:pointer}
 .iocrow .val{word-break:break-all;min-width:0}
-.iocrow .src{font-size:10.5px;color:var(--faint);white-space:nowrap}
+.iocrow .ctx{grid-column:2/-1;font-family:var(--ui);font-size:11.5px;color:var(--muted)}
+.iocrow.noise .val{color:var(--muted)}
+.iocclass{font-size:10.5px;white-space:nowrap;border:1px solid var(--border2);border-radius:4px;padding:1px 6px;color:var(--muted)}
+.iocclass.sus{color:var(--red);border-color:var(--red)}
+.iocclass.act{color:var(--amber);border-color:var(--amber)}
+.iocconf{font-size:11px;color:var(--muted);min-width:34px;text-align:right}
+.selectbox{background:var(--surface);border:1px solid var(--border);border-radius:7px;padding:6px 9px;
+  color:var(--text);font-size:12.5px;font-family:var(--ui)}
+.iocgroup{display:flex;align-items:baseline;gap:8px;margin:18px 0 7px;font-size:12.5px;font-weight:650}
+.iocgroup .n{font-family:var(--mono);font-size:11px;font-weight:400;color:var(--muted)}
 .copy{background:none;border:none;color:var(--faint);cursor:pointer;font-size:12px;padding:0 4px;font-family:var(--mono)}
 .copy:hover{color:var(--teal)}
 
@@ -434,7 +445,22 @@ h3.sh{font-size:13px;margin:20px 0 9px;font-weight:650}
   .detail{position:static;max-height:none}
 }
 @media (max-width:760px){
-  #bar{flex-wrap:wrap;height:auto;padding:9px 12px;gap:9px}
+  /* Two rows: identity and utilities, then the scan controls, which scroll
+     sideways rather than stacking and pushing the verdict off the screen. */
+  #bar{flex-wrap:wrap;height:auto;padding:8px 12px;gap:8px}
+  #bar .barsep,#bar .brand .ver{display:none}
+  #bar .barspace{display:none}
+  #target{flex:1;order:1}
+  #filebox{max-width:none;flex:1}
+  .brand{order:0}
+  #histbtn{order:2} #themebtn{order:3} #helpbtn{display:none}
+  #bar .seg{order:4} #bar > .opt{order:5;width:auto} #optbtn{order:6} #run{order:7;flex:1}
+  .seg .mode-btn{padding:6px 9px}
+  #bar > .opt{padding:6px 9px}
+  #optbtn span:first-child{font-size:12px}
+  .tab .kbd{display:none}
+  .iocrow{grid-template-columns:22px minmax(0,1fr) auto}
+  .iocrow .iocclass{grid-column:2;justify-self:start}
   #verdict{padding:13px 13px 0}
   #stage{padding:14px 13px 30px}
   #tabbar{padding:10px 13px 0}
@@ -470,8 +496,9 @@ h3.sh{font-size:13px;margin:20px 0 9px;font-weight:650}
       <button class="mode-btn" type="button" data-mode="deep" role="radio" aria-checked="false">deep</button>
     </div>
 
+    <button class="opt" type="button" data-opt="scan_rules" role="switch" aria-checked="false" title="Apply local FlatScan rule packs; built-in detectors always run"><span class="name">Rule packs</span><span class="state" aria-hidden="true">off</span></button>
     <button class="ghost" id="optbtn" type="button" aria-expanded="false" aria-controls="optpop">
-      <span>outputs</span><span class="dot" id="optdot"></span>
+      <span>scan options</span><span class="dot" id="optdot"></span>
     </button>
 
     <button id="run" type="button">Run scan</button>
@@ -480,8 +507,10 @@ h3.sh{font-size:13px;margin:20px 0 9px;font-weight:650}
     <button class="iconbtn" id="themebtn" type="button" title="toggle light / dark" aria-label="toggle light or dark theme">&#9681;</button>
     <button class="iconbtn" id="helpbtn" type="button" title="keyboard shortcuts" aria-label="keyboard shortcuts">?</button>
 
-    <div id="optpop" role="group" aria-label="output options">
+    <div id="optpop" role="group" aria-label="scan and output options">
+      <div class="muted" style="padding:8px 9px">Analysis</div>
       <button class="opt" type="button" data-opt="carve" role="switch" aria-checked="false"><span class="name">--carve</span><span class="state">off</span></button>
+      <div class="muted" style="padding:8px 9px">Export formats</div>
       <button class="opt on" type="button" data-opt="yara" role="switch" aria-checked="true"><span class="name">--yara</span><span class="state">on</span></button>
       <button class="opt on" type="button" data-opt="sigma" role="switch" aria-checked="true"><span class="name">--sigma</span><span class="state">on</span></button>
       <button class="opt" type="button" data-opt="stix" role="switch" aria-checked="false"><span class="name">--stix</span><span class="state">off</span></button>
@@ -561,7 +590,7 @@ h3.sh{font-size:13px;margin:20px 0 9px;font-weight:650}
     <div class="row"><span>Mark reviewed</span><span><kbd>r</kbd></span></div>
     <div class="row"><span>Mark false positive</span><span><kbd>f</kbd></span></div>
     <div class="row"><span>Mark escalate</span><span><kbd>e</kbd></span></div>
-    <div class="row"><span>Search evidence</span><span><kbd>/</kbd></span></div>
+    <div class="row"><span>Search evidence or indicators</span><span><kbd>/</kbd></span></div>
     <div class="row"><span>Switch section</span><span><kbd>1</kbd>&hellip;<kbd>7</kbd></span></div>
     <div class="row"><span>Toggle theme</span><span><kbd>t</kbd></span></div>
     <div class="row"><span>Close / clear</span><span><kbd>Esc</kbd></span></div>
@@ -574,7 +603,7 @@ h3.sh{font-size:13px;margin:20px 0 9px;font-weight:650}
 "use strict";
 var state = {
   file:null, mode:"standard",
-  opts:{carve:false,yara:true,sigma:true,stix:false,report_pack:false},
+  opts:{scan_rules:false,carve:false,yara:true,sigma:true,stix:false,report_pack:false},
   currentId:null, pollTimer:null, jobs:{}, history:[],
   result:null,
   evidence:[],        // normalised finding list for the workspace
@@ -582,6 +611,7 @@ var state = {
   selected:0,
   triage:{},          // findingKey -> reviewed|fp|escalate
   defang:true,
+  iocf:{q:"",type:"",cls:"",sel:{}},
   showRaw:false       // reveal the pre-cap score when the FP guard fired
 };
 
@@ -635,6 +665,17 @@ function defang(v){
   if(!state.defang) return String(v);
   return String(v).replace(/^http:/i,"hxxp:").replace(/^https:/i,"hxxps:").replace(/\./g,"[.]");
 }
+/* Defang only the network parts of a longer text, so decoded code stays readable. */
+function defangText(v){
+  return String(v).replace(/\b(?:https?|ftp):\/\/[^\s"'<>]+|\b(?:\d{1,3}\.){3}\d{1,3}\b/gi,defang);
+}
+/* Go prints durations with nanosecond noise ("489.63157ms"). */
+function fmtDuration(d){
+  var m=/^([0-9.]+)(ns|µs|ms|s)$/.exec(String(d||""));
+  if(!m) return String(d||"").replace(/(\.\d)\d+s$/,"$1s");
+  var v=Number(m[1]);
+  return (v>=100?v.toFixed(0):v.toFixed(1))+" "+m[2];
+}
 /* Categorical colour is assigned from a fixed table so a category always draws
    the same hue — colour follows the entity, never its rank or its position in
    this particular sample. Anything outside the table folds into a neutral
@@ -643,7 +684,10 @@ var CAT_SLOT={
   "Behavior":1,"Evasion":2,"Persistence":3,"Credential Access":4,
   "Network":5,"Execution":6,"Packing":7,"Obfuscation":8,
   // Aliases that share a slot with their canonical category.
-  "Defense Evasion":2,"Credential Theft":4,"Script":6,"Payload":7
+  "Defense Evasion":2,"Credential Theft":4,"Script":6,"Payload":7,
+  // Outcome and correlation categories, folded onto the nearest behaviour.
+  "Chain":1,"Capability":1,"Impact":2,"Wiper":2,"Ransomware":2,"Keylogging":4,"Collection":4,
+  "C2":5,"Exfiltration":5,"Cryptominer":5,"Loader":6,"Container":7,"Embedded":7
 };
 function catColor(name){
   var slot=CAT_SLOT[name];
@@ -790,7 +834,7 @@ $all(".opt").forEach(function(row){
     row.classList.toggle("on",state.opts[k]);
     row.setAttribute("aria-checked",state.opts[k]?"true":"false");
     row.querySelector(".state").textContent=state.opts[k]?"on":"off";
-    var n=Object.keys(state.opts).filter(function(x){return state.opts[x];}).length;
+    var n=Object.keys(state.opts).filter(function(x){return x!=="scan_rules"&&state.opts[x];}).length;
     $("#optdot").style.background=n?"var(--teal)":"var(--border2)";
   });
 });
@@ -859,8 +903,12 @@ function poll(id){
   }).then(function(res){
     if(state.currentId!==id) return;
     var j=res.body;
-    if(j.status==="scanning"||res.code===202){
-      $("#scanstage").textContent=(j.stage||"scanning…")+(j.elapsed?(" · "+j.elapsed):"");
+    if(res.code===503){
+      state.pollTimer=setTimeout(function(){poll(id);},2000);
+      return;
+    }
+    if(j.status==="queued"||j.status==="scanning"||res.code===202){
+      $("#scanstage").textContent=(j.status==="queued"?"Queued · waiting for a scan slot":(j.stage||"Scanning…"))+(j.elapsed?(" · "+j.elapsed):"");
       state.pollTimer=setTimeout(function(){poll(id);},800);
       return;
     }
@@ -904,6 +952,7 @@ function loadResult(r){
   state.filter={q:"",sev:"",cat:"",tri:""};
   state.selected=0;
   state.showRaw=false;
+  state.iocf={q:"",type:"",cls:"",sel:Object.create(null)};
   loadTriage(r);
   state.evidence=(r.findings||[]).slice().sort(function(a,b){
     var d=sevRank(b.severity)-sevRank(a.severity);
@@ -920,14 +969,69 @@ function loadResult(r){
   $("#cnt-evidence").textContent=state.evidence.length;
   $("#cnt-indicators").textContent=iocTotal(r);
   $("#cnt-config").textContent=configCount(r);
-  $("#cnt-payloads").textContent=(r.payload_tree||[]).length+(r.carved_artifacts||[]).length;
+  $("#cnt-payloads").textContent=(r.payload_tree||[]).length+(r.carved_artifacts||[]).length+(r.decoded_artifacts||[]).length;
   $("#cnt-behavior").textContent=((r.profile&&r.profile.expected_behavior)||[]).length;
   showView("results");
   selectTab("evidence");
 }
+function renderComparison(id, el){
+  if(!id||!el) return;
+  el.innerHTML='<button class="chip" type="button">Compare rule packs ON / OFF</button><p class="muted" role="status"></p><div></div>';
+  var button=el.querySelector('button'), status=el.querySelector('p'), body=el.querySelector('div');
+  button.onclick=function(){
+    button.disabled=true; status.textContent="Looking for a comparable scan…"; body.textContent="";
+    fetch("/api/compare/"+encodeURIComponent(id)).then(function(res){
+      if(res.status===404) return res.json().then(function(j){return {unavailable:j.error};});
+      if(!res.ok) throw new Error("Comparison request failed");
+      return res.json();
+    }).then(function(c){
+      if(c.unavailable){ status.textContent=c.unavailable; return; }
+      var on=c.on, off=c.off, delta=num(c.risk_score_delta);
+      var matches=on.rule_matches||[];
+      var old=new Set((off.findings||[]).map(evKey));
+      var added=(on.findings||[]).filter(function(x){return !old.has(evKey(x));});
+      var newer=new Set((on.findings||[]).map(evKey));
+      var removed=(off.findings||[]).filter(function(x){return !newer.has(evKey(x));});
+      var oldExact=new Map((off.findings||[]).map(function(x){return [evKey(x),x];}));
+      var changed=(on.findings||[]).filter(function(x){var prior=oldExact.get(evKey(x)); return prior&&JSON.stringify(prior)!==JSON.stringify(x);});
+      var indicators=[], removedIndicators=[];
+      Object.keys(off.iocs||{}).forEach(function(k){
+        if(!Array.isArray(off.iocs[k])) return;
+        var next=new Set((on.iocs||{})[k]||[]);
+        off.iocs[k].forEach(function(v){if(!next.has(v)) removedIndicators.push(defang(String(v)));});
+      });
+      Object.keys(on.iocs||{}).forEach(function(k){
+        if(!Array.isArray(on.iocs[k])) return;
+        var prev=new Set((off.iocs||{})[k]||[]);
+        on.iocs[k].forEach(function(v){if(!prev.has(v)) indicators.push(defang(String(v)));});
+      });
+      status.textContent="Matched SHA-256 · "+c.mode+" mode · score "+num(off.risk_score)+" OFF → "+num(on.risk_score)+" ON ("+(delta>0?"+":"")+delta+")";
+      function section(label, items){
+        return "<details><summary>"+label+" ("+items.length+")</summary>"+(items.length?"<ul>"+items.slice(0,50).map(function(x){return "<li>"+esc(x)+"</li>";}).join("")+"</ul>":"<p>None</p>")+(items.length>50?"<p>Showing first 50.</p>":"")+"</details>";
+      }
+      body.innerHTML=section("Matched rules", matches.map(function(x){return (x.rule_id||"rule")+" · "+(x.name||"");}))+
+        section("Findings only with packs ON", added.map(function(x){return x.title||"Finding";}))+
+        section("Findings only with packs OFF", removed.map(function(x){return x.title||"Finding";}))+
+        section("Findings changed", changed.map(function(x){return x.title||"Finding";}))+
+        section("Indicators only with packs ON", indicators)+
+        section("Indicators only with packs OFF", removedIndicators);
+    }).catch(function(){status.textContent="Comparison could not be loaded. Try again.";}).finally(function(){button.disabled=false;});
+  };
+}
+/* result key, heading, classifier type, network-style (defang) */
+var IOC_TYPES=[
+  ["urls","URLs","url",1],["domains","Domains","domain",1],["ipv4","IPv4","ipv4",1],["ipv6","IPv6","ipv6",1],
+  ["emails","Email addresses","email",1],["crypto_wallets","Crypto wallets","crypto_wallet",0],
+  ["mutexes","Mutexes","mutex",0],["named_pipes","Named pipes","named_pipe",0],
+  ["registry_keys","Registry keys","registry_key",0],["windows_paths","Windows paths","windows_path",0],
+  ["unix_paths","Unix paths","unix_path",0],["cves","CVEs","cve",0],["md5","MD5","md5",0],["sha1","SHA-1","sha1",0],
+  ["sha256","SHA-256","sha256",0],["sha512","SHA-512","sha512",0]
+];
+/* Counts indicators only: iocs also carries the classifier output and the
+   suppression log, which repeat the same values. */
 function iocTotal(r){
   var i=r.iocs||{}, n=0;
-  Object.keys(i).forEach(function(k){ if(Array.isArray(i[k])) n+=i[k].length; });
+  IOC_TYPES.forEach(function(t){ n+=(i[t[0]]||[]).length; });
   return n;
 }
 
@@ -957,9 +1061,20 @@ function renderVerdict(r){
         " · "+num(r.strings_total)+" strings</div>";
   html+="</div>";
   html+="<div class=\"vright\"><b>"+esc(r.file_name||"")+"</b><br>"+
-        fmtBytes(r.size)+" · "+esc(r.mode||"")+" mode · "+esc(r.duration||"")+"<br>"+
+        fmtBytes(r.size)+" · "+esc(r.mode||"")+" mode · "+esc(fmtDuration(r.duration))+"<br>"+
         "<span class=\"mono\">"+esc((h.sha256||"").slice(0,24))+"…</span>"+cp(h.sha256||"")+"</div>";
   html+="</div>";
+
+  var packs=r.rule_packs||[], loaded=0, fired=0, warnings=0;
+  packs.forEach(function(p){ loaded+=num(p.rules_loaded); fired+=num(p.rules_fired); warnings+=(p.warnings||[]).length; });
+  var policy=r.rule_pack_policy;
+  var packStatus=policy==="off"?"Rule packs off":policy==="on"?"Rule packs on":"Rule pack policy not specified";
+  if(policy==="on"&&!loaded) packStatus+=" · no rules loaded";
+  html+="<div class=\"provkeys\" aria-label=\"Analysis coverage\">"+
+    "<span class=\"tag\">Static analysis · "+esc(r.mode||"unknown mode")+"</span>"+
+    "<span class=\"tag\">"+(esc(packStatus)+(packs.length?(" · "+loaded+" loaded · "+fired+" matched"+(warnings?(" · "+warnings+" load warnings"):"")):""))+"</span>"+
+    (r.strings_truncated?"<span class=\"tag\">String extraction limit reached</span>":"")+
+    "</div><div id=\"scancompare\" style=\"margin-top:7px\" aria-live=\"polite\"></div>";
 
   /* Score provenance: which categories built this number, click to filter.
      Membership is by contribution — the top seven get their own segment and
@@ -998,7 +1113,9 @@ function renderVerdict(r){
   /* benign_context: explain a capped score instead of silently showing it. */
   if(r.benign_context){
     var bc=r.benign_context;
-    html+="<div class=\"banner\"><div style=\"flex:1\"><div class=\"bt\">False-positive guard applied — score capped at "+
+    var contradicted=num(bc.score_cap)>20;
+    html+="<div class=\"banner"+(contradicted?" warn":"")+"\"><div style=\"flex:1\"><div class=\"bt\">"+
+      (contradicted?"Contradicting evidence, review manually — score held at ":"False-positive guard applied — score capped at ")+
       num(bc.score_cap)+", detection engine produced "+num(bc.original_score)+
       "<button type=\"button\" class=\"rawtoggle"+(state.showRaw?" on":"")+"\" id=\"rawbtn\">"+
       (state.showRaw?"showing raw":"show raw")+"</button></div><div class=\"muted\">"+esc(bc.reason||"")+
@@ -1016,6 +1133,7 @@ function renderVerdict(r){
   }
   html+="<div style=\"height:14px\"></div>";
   $("#verdict").innerHTML=html;
+  renderComparison(state.currentId, $("#scancompare"));
 
   $all("#verdict .provseg[data-cat],#verdict .provkey[data-cat]").forEach(function(b){
     b.addEventListener("click",function(){
@@ -1056,7 +1174,7 @@ function visibleEvidence(){
 }
 function renderEvidence(){
   var all=state.evidence;
-  if(!all.length){ $("#tab-evidence").innerHTML="<div class=\"empty\">No findings. The scanner completed without raising anything.</div>"; return; }
+  if(!all.length){ $("#tab-evidence").innerHTML="<div class=\"empty\">No findings. No indicators were flagged in this static scan. This does not establish that the file is safe.</div>"; return; }
   var list=visibleEvidence();
   if(state.selected>=list.length) state.selected=Math.max(0,list.length-1);
 
@@ -1103,6 +1221,7 @@ function renderEvidence(){
         (x.category?("<span class=\"tag\">"+esc(x.category)+"</span>"):"")+
         (x.technique?("<span class=\"tag\">"+esc(x.technique)+"</span>"):"")+
         (num(x.evidence_count)>1?("<span class=\"tag\" style=\"color:var(--teal);border-color:var(--teal)\">"+num(x.evidence_count)+"× corroborated</span>"):"")+
+        (x.score_superseded?"<span class=\"tag\" title=\"A stronger finding on the same evidence already carries these points\">not added to score</span>":"")+
         (t?("<span class=\"tri "+t+"\">"+(t==="fp"?"false pos":t)+"</span>"):"")+
       "</span></span>"+
       "<span class=\"evright\"><span class=\"badge\" style=\"color:"+sc+";border-color:"+sc+"\">"+num(x.score)+"</span>"+
@@ -1158,7 +1277,13 @@ function renderDetail(x){
     (num(x.confidence)?("<span class=\"tag\">"+num(x.confidence)+"% confidence</span>"):"")+
     (num(x.evidence_count)>1?("<span class=\"tag\" style=\"color:var(--teal);border-color:var(--teal)\">"+num(x.evidence_count)+" evidence groups</span>"):"")+
     "</div>";
-  if(x.evidence) h+="<div class=\"dsec\"><div class=\"dl\">evidence</div><div class=\"dv mono\">"+esc(x.evidence)+"</div></div>";
+  h+="<div class=\"dsec\"><div class=\"dl\">Observed static evidence</div><div class=\"dv mono\">"+
+    esc(x.evidence||"No evidence detail supplied")+"</div></div>";
+  h+="<div class=\"dsec\"><div class=\"dl\">Source</div><div class=\"dv\">"+
+    esc((state.result&&state.result.file_name)||"Scanned artifact")+" · "+esc(x.category||"Static detector")+
+    "</div></div><p class=\"muted\" style=\"font-size:12px\">"+(x.score_superseded?
+      ("Not added to the risk score: a stronger finding rests on the same evidence ("+esc(x.score_group||"")+") and already carries the points."):
+      "Points are assigned by the detector. The total is capped at 100.")+"</p>";
   if(x.tactic||x.technique){
     h+="<div class=\"dsec\"><div class=\"dl\">ATT&amp;CK</div><div class=\"dv\">"+
       esc(x.tactic||"")+(x.tactic&&x.technique?" → ":"")+esc(x.technique||"")+"</div></div>";
@@ -1180,43 +1305,93 @@ function tbtn(status,label,key,cur){
 }
 
 /* ---------- indicators ---------- */
+var IOC_CLASS={
+  "ioc":["actionable","act"],"suspicious-infra":["suspicious infrastructure","sus"],
+  "benign-infra":["known-good infrastructure",""],"build-artifact":["build artifact",""],
+  "compiler-runtime-metadata":["compiler metadata",""],"source-path":["source path",""],
+  "package-namespace":["package namespace",""]
+};
+/* Contexts that only repeat the heading above the row. */
+var IOC_PLAIN={"network URL":1,"domain":1,"network address":1,"filesystem path":1,"registry key":1,
+  "embedded hash":1,"email address":1,"mutex name":1,"named_pipe name":1,"cryptocurrency wallet address":1};
+function iocActionable(cat){ return cat==="ioc"||cat==="suspicious-infra"; }
+/* Where a decoded indicator came from. Indicators read directly from the file
+   carry no note, so only the hidden ones stand out. */
+function iocOrigins(r){
+  var map=Object.create(null);
+  (r.decoded_artifacts||[]).forEach(function(a){
+    var i=a.iocs||{};
+    IOC_TYPES.forEach(function(t){
+      (i[t[0]]||[]).forEach(function(v){
+        if(!map[v]) map[v]="decoded from "+((a.chain&&a.chain.length)?a.chain.join(" → "):a.encoding)+
+          (num(a.offset)?(" at "+hex(a.offset)):"");
+      });
+    });
+  });
+  return map;
+}
 function renderIndicators(r){
   var iocs=r.iocs||{};
-  var cats=[
-    ["domains","domains"],["urls","urls"],["ipv4","ipv4"],["ipv6","ipv6"],["emails","emails"],
-    ["md5","md5"],["sha1","sha1"],["sha256","sha256"],["registry_keys","registry keys"],
-    ["windows_paths","windows paths"],["unix_paths","unix paths"],["mutexes","mutexes"],
-    ["named_pipes","named pipes"],["crypto_wallets","crypto wallets"],["cves","cves"]
-  ];
-  var present=cats.filter(function(c){ return iocs[c[0]]&&iocs[c[0]].length; });
+  var f=state.iocf;
   var sup=num(iocs.suppressed_count);
-  if(!present.length){
+  var info=Object.create(null);
+  (iocs.classified||[]).forEach(function(c){ info[c.type+"|"+c.value]=c; });
+  var origins=iocOrigins(r);
+  var rows=[], perType={}, actionable=0;
+  IOC_TYPES.forEach(function(t){
+    (iocs[t[0]]||[]).forEach(function(v){
+      var c=info[t[2]+"|"+v]||{category:"ioc",confidence:0};
+      rows.push({key:t[0],net:t[3],value:String(v),cat:c.category,conf:num(c.confidence),
+        ctx:[IOC_PLAIN[c.context]?"":(c.context||""),origins[v]||""].filter(Boolean).join(" · ")});
+      perType[t[0]]=(perType[t[0]]||0)+1;
+      if(iocActionable(c.category)) actionable++;
+    });
+  });
+  if(!rows.length&&!(iocs.suppression_log||[]).length){
     $("#tab-indicators").innerHTML="<div class=\"empty\">No indicators extracted."+
       (sup>0?(" "+sup+" suppressed by the allowlist."):"")+"</div>";
     return;
   }
-  var networky={domains:1,urls:1,ipv4:1,ipv6:1,emails:1};
-  var html="<div class=\"toolrow\">";
-  html+="<button type=\"button\" class=\"chip"+(state.defang?" active":"")+"\" id=\"defangbtn\" "+
-    "title=\"render network indicators inert so they cannot be clicked or pasted live\">defanged</button>";
-  html+="<button type=\"button\" class=\"chip\" id=\"selall\">select all</button>";
-  html+="<button type=\"button\" class=\"chip\" id=\"copysel\">copy selected</button>";
-  html+="<button type=\"button\" class=\"chip\" id=\"exportsel\">download .txt</button>";
-  html+="<span class=\"muted\" style=\"font-size:12px\" id=\"selcount\">0 selected</span>";
-  html+="</div>";
+  var q=f.q.toLowerCase();
+  var shownRows=rows.filter(function(x){
+    if(f.type&&x.key!==f.type) return false;
+    if(f.cls==="actionable"&&!iocActionable(x.cat)) return false;
+    if(f.cls==="context"&&iocActionable(x.cat)) return false;
+    return !q||(x.value+" "+x.ctx+" "+defang(x.value)).toLowerCase().indexOf(q)>=0;
+  });
+  function clsChip(v,label,n){
+    return "<button type=\"button\" class=\"chip"+(f.cls===v?" active":"")+"\" data-cls=\""+v+"\" aria-pressed=\""+(f.cls===v)+"\">"+label+"<span class=\"n\">"+n+"</span></button>";
+  }
+  var html="<div class=\"toolrow\">"+
+    "<input class=\"search\" id=\"iocsearch\" type=\"search\" placeholder=\"filter indicators — value or context\" value=\""+esc(f.q)+"\" aria-label=\"filter indicators\">"+
+    "<select class=\"selectbox\" id=\"ioctype\" aria-label=\"indicator type\"><option value=\"\">all types</option>"+
+    IOC_TYPES.filter(function(t){return perType[t[0]];}).map(function(t){
+      return "<option value=\""+t[0]+"\""+(f.type===t[0]?" selected":"")+">"+t[1]+" ("+perType[t[0]]+")</option>";
+    }).join("")+"</select>"+
+    clsChip("","all",rows.length)+clsChip("actionable","actionable",actionable)+clsChip("context","context only",rows.length-actionable)+"</div>";
+  html+="<div class=\"toolrow\">"+
+    "<button type=\"button\" class=\"chip"+(state.defang?" active":"")+"\" id=\"defangbtn\" aria-pressed=\""+!!state.defang+"\" "+
+    "title=\"show network indicators in a form that cannot be clicked or pasted live\">defanged</button>"+
+    "<button type=\"button\" class=\"chip\" id=\"selall\">select shown</button>"+
+    "<button type=\"button\" class=\"chip\" id=\"copysel\">copy selected</button>"+
+    "<button type=\"button\" class=\"chip\" id=\"exportsel\">download .txt</button>"+
+    "<span class=\"muted\" style=\"font-size:12px\" id=\"selcount\" role=\"status\">0 selected</span></div>";
+  if(!shownRows.length) html+="<div class=\"empty\">No indicator matches this filter.</div>";
 
-  present.forEach(function(c){
-    var key=c[0], vals=iocs[key];
-    var body="<div class=\"iocgrid\">";
-    vals.forEach(function(v){
-      var shown=networky[key]?defang(v):String(v);
-      body+="<label class=\"iocrow\"><input type=\"checkbox\" class=\"iocck\" data-v=\""+esc(v)+"\">"+
-        "<span class=\"val\">"+esc(shown)+"</span>"+
-        "<span style=\"display:flex;align-items:center;gap:4px\"><span class=\"src\">"+esc(c[1])+"</span>"+cp(v)+"</span></label>";
+  IOC_TYPES.forEach(function(t){
+    var list=shownRows.filter(function(x){return x.key===t[0];});
+    if(!list.length) return;
+    list.sort(function(a,b){ return b.conf-a.conf||(a.value<b.value?-1:1); });
+    html+="<div class=\"iocgroup\">"+t[1]+"<span class=\"n\">"+list.length+(list.length!==perType[t[0]]?(" of "+perType[t[0]]):"")+"</span></div><div class=\"iocgrid\">";
+    list.forEach(function(x){
+      var cl=IOC_CLASS[x.cat]||[x.cat,""];
+      html+="<label class=\"iocrow"+(iocActionable(x.cat)?"":" noise")+"\"><input type=\"checkbox\" class=\"iocck\" data-v=\""+esc(x.value)+"\""+(f.sel[x.value]?" checked":"")+">"+
+        "<span class=\"val\">"+esc(x.net?defang(x.value):x.value)+"</span>"+
+        "<span class=\"iocclass "+cl[1]+"\">"+esc(cl[0])+"</span>"+
+        "<span style=\"display:flex;align-items:center;gap:4px\"><span class=\"iocconf\" title=\"classifier confidence\">"+(x.conf?x.conf+"%":"")+"</span>"+cp(x.value)+"</span>"+
+        (x.ctx?("<span class=\"ctx\">"+esc(x.ctx)+"</span>"):"")+"</label>";
     });
-    body+="</div>";
-    html+="<details class=\"box\" open><summary><span>"+esc(c[1])+"</span><span class=\"chev\">›</span></summary>"+
-      "<div class=\"body\">"+body+"</div></details>";
+    html+="</div>";
   });
   /* The allowlist is the second half of the false-positive guard. Suppressed
      indicators stay in the result, so show them on demand rather than making
@@ -1224,7 +1399,8 @@ function renderIndicators(r){
      exactly the case the allowlist would quietly swallow. */
   var log=iocs.suppression_log||[];
   if(sup>0||log.length){
-    html+="<details class=\"box\"><summary><span>suppressed by the false-positive guard — "+
+    var networky={domain:1,url:1,ipv4:1,ipv6:1,email:1,domains:1,urls:1,emails:1};
+    html+="<details class=\"box\" style=\"margin-top:20px\"><summary><span>suppressed by the false-positive guard — "+
       sup+" occurrence(s), "+log.length+" distinct</span><span class=\"chev\">›</span></summary><div class=\"body\">";
     if(iocs.suppression_reason) html+="<div class=\"muted\" style=\"font-size:12px;margin-bottom:9px\">"+esc(iocs.suppression_reason)+"</div>";
     if(log.length){
@@ -1243,17 +1419,26 @@ function renderIndicators(r){
   }
   $("#tab-indicators").innerHTML=html;
 
-  function selected(){
-    return $all("#tab-indicators .iocck").filter(function(c){return c.checked;})
-      .map(function(c){return c.getAttribute("data-v");});
-  }
+  /* Selection lives in state so that it survives filtering. */
+  function selected(){ return Object.keys(f.sel); }
   function updateCount(){ $("#selcount").textContent=selected().length+" selected"; }
-  $all("#tab-indicators .iocck").forEach(function(c){ c.addEventListener("change",updateCount); });
+  function mark(c){ var v=c.getAttribute("data-v"); if(c.checked) f.sel[v]=1; else delete f.sel[v]; }
+  updateCount();
+  $all("#tab-indicators .iocck").forEach(function(c){ c.addEventListener("change",function(){ mark(c); updateCount(); }); });
   $("#defangbtn").addEventListener("click",function(){ state.defang=!state.defang; renderIndicators(r); });
+  $all("#tab-indicators [data-cls]").forEach(function(c){
+    c.addEventListener("click",function(){ f.cls=c.getAttribute("data-cls"); renderIndicators(r); });
+  });
+  $("#ioctype").addEventListener("change",function(){ f.type=this.value; renderIndicators(r); $("#ioctype").focus(); });
+  $("#iocsearch").addEventListener("input",function(){
+    f.q=this.value; var pos=this.selectionStart;
+    renderIndicators(r);
+    var n=$("#iocsearch"); n.focus(); try{ n.setSelectionRange(pos,pos); }catch(e){}
+  });
   $("#selall").addEventListener("click",function(){
     var boxes=$all("#tab-indicators .iocck");
     var allOn=boxes.every(function(c){return c.checked;});
-    boxes.forEach(function(c){c.checked=!allOn;});
+    boxes.forEach(function(c){ c.checked=!allOn; mark(c); });
     updateCount();
   });
   $("#copysel").addEventListener("click",function(){
@@ -1281,7 +1466,7 @@ function renderIndicators(r){
    talk to, and how does it protect that. */
 function configCount(r){
   var c=r.malware_config||{}, n=0;
-  ["c2","mutexes","bot_tokens","webhooks","wallets","campaign_id","build_id","version"].forEach(function(k){
+  ["c2","network_observables","mutexes","bot_tokens","webhooks","wallets","campaign_id","build_id","version"].forEach(function(k){
     if(Array.isArray(c[k])) n+=c[k].length;
   });
   n+=(r.config_artifacts||[]).length;
@@ -1294,6 +1479,7 @@ function renderConfig(r){
   var html="";
   var rows=[
     ["c2","C2 endpoint",true],
+    ["network_observables","endpoint",false],
     ["webhooks","webhook",true],
     ["bot_tokens","bot token",false],
     ["mutexes","mutex",false],
@@ -1306,11 +1492,12 @@ function renderConfig(r){
   if(any||c.family){
     html+="<h3 class=\"sh\" style=\"margin-top:0\">Recovered configuration"+
       (c.family?(" <span class=\"muted\" style=\"font-weight:400\">— "+esc(c.family)+"</span>"):"")+"</h3>";
+    if((c.network_observables||[]).length) html+="<div class=\"muted\" style=\"font-size:12px;margin-bottom:9px\">No other evidence marks these endpoints as command and control, so they are listed as observations.</div>";
     html+="<div class=\"cfggrid\">";
     rows.forEach(function(x){
       var key=x[0], label=x[1], hot=x[2];
       (c[key]||[]).forEach(function(v){
-        var shown=(key==="c2"||key==="webhooks")?defang(v):String(v);
+        var shown=(key==="c2"||key==="webhooks"||key==="network_observables")?defang(v):String(v);
         html+="<div class=\"cfgrow"+(hot?" hot":"")+"\"><span class=\"ck\">"+esc(label)+"</span>"+
           "<span class=\"cv\">"+esc(shown)+"</span>"+cp(v)+"</div>";
       });
@@ -1358,8 +1545,8 @@ function renderConfig(r){
 
 /* ---------- payloads: the recursive resolution tree ---------- */
 function renderPayloads(r){
-  var tree=r.payload_tree||[], carved=r.carved_artifacts||[];
-  if(!tree.length && !carved.length){
+  var tree=r.payload_tree||[], carved=r.carved_artifacts||[], decoded=r.decoded_artifacts||[];
+  if(!tree.length && !carved.length && !decoded.length){
     $("#tab-payloads").innerHTML="<div class=\"empty\">No embedded or encoded payloads resolved. "+
       "Run in <b>deep</b> mode with <b>--carve</b> to peel encoding, compression and XOR layers.</div>";
     return;
@@ -1401,6 +1588,15 @@ function renderPayloads(r){
         (a.preview?("<div class=\"mono faint\" style=\"font-size:11px\">"+esc(a.preview)+"</div>"):"")+"</div>";
     });
     html+=box("carved artifacts ("+carved.length+")",cb,!tree.length);
+  }
+  if(decoded.length){
+    var db=decoded.map(function(a){
+      return "<div style=\"border-bottom:1px solid var(--surface2);padding:9px 0\">"+
+        "<div><span class=\"method\">"+esc((a.chain&&a.chain.length)?a.chain.join(" → "):a.encoding)+"</span> "+
+        "<span class=\"muted mono\" style=\"font-size:11px\">"+(num(a.offset)?hex(a.offset):esc(a.source||""))+"</span></div>"+
+        "<div class=\"mono\" style=\"font-size:12px;margin-top:4px;word-break:break-word\">"+esc(state.defang?defangText(a.preview||""):a.preview)+"</div></div>";
+    }).join("");
+    html+=box("decoded strings ("+decoded.length+")",db,true);
   }
   $("#tab-payloads").innerHTML=html;
 }
@@ -1579,7 +1775,10 @@ function renderStructure(r){
   hb+=kvRow("SHA-1",esc(h.sha1||"—")+cp(h.sha1||""));
   hb+=kvRow("SHA-256",esc(h.sha256||"—")+cp(h.sha256||""));
   hb+=kvRow("SHA-512",esc(h.sha512||"—")+cp(h.sha512||""));
-  if(pe&&pe.import_hash) hb+=kvRow("PE imphash",esc(pe.import_hash)+cp(pe.import_hash));
+  if(pe&&pe.import_hash){
+    hb+=kvRow("PE imphash",pe.imphash?(esc(pe.imphash)+cp(pe.imphash)):"not computed (malformed import table or ordinal-only imports)");
+    hb+=kvRow("Import hash (FlatScan)",esc(pe.import_hash)+cp(pe.import_hash));
+  }
   if(sim.rich_header_hash) hb+=kvRow("Rich hash",esc(sim.rich_header_hash)+cp(sim.rich_header_hash));
   if(sim.flat_hash) hb+=kvRow("FlatHash",esc(sim.flat_hash)+cp(sim.flat_hash));
   if(sim.byte_histogram_hash) hb+=kvRow("BHH",esc(sim.byte_histogram_hash)+cp(sim.byte_histogram_hash));
@@ -1691,12 +1890,20 @@ function renderReport(r){
   };
   var html="<h3 class=\"sh\" style=\"margin-top:0\">Downloads</h3>";
   if(!avail.length){ html+="<div class=\"empty\">No downloadable outputs.</div>"; }
-  avail.forEach(function(fmt){
+  var groups=[["Read and share",["html","pdf","txt","pack"]],["Hunt and detect",["yar","yml","iocs"]],["Integrate",["json","stix"]]];
+  var placed={}; groups.forEach(function(g){ g[1].forEach(function(x){placed[x]=1;}); });
+  groups.push(["Other",avail.filter(function(x){return !placed[x];})]);
+  groups.forEach(function(g){
+  var fmts=g[1].filter(function(x){return avail.indexOf(x)>=0;});
+  if(!fmts.length) return;
+  html+="<div class=\"iocgroup\">"+g[0]+"</div>";
+  fmts.forEach(function(fmt){
     var m=meta[fmt]||[fmt,fmt];
     var url="/api/download/"+encodeURIComponent(state.currentId)+"/"+encodeURIComponent(fmt);
     html+="<div class=\"outrow\"><span class=\"ext\">"+esc(m[0])+"</span>"+
       "<span class=\"desc trunc\">"+esc(m[1])+"</span>"+
-      "<a class=\"dlbtn\" href=\""+url+"\">↓ download</a></div>";
+      "<a class=\"dlbtn\" href=\""+url+"\" aria-label=\"download "+esc(m[0])+"\">↓ download</a></div>";
+  });
   });
 
   /* Detection provenance: which rule packs loaded, which rules actually fired,
@@ -1791,6 +1998,9 @@ function addHistory(id,res){
   state.history.unshift({id:id,name:res.file_name||"sample",score:num(res.risk_score),
     mode:res.mode||state.mode,time:Date.now()});
   if(state.history.length>12) state.history.length=12;
+  var kept=Object.create(null);
+  state.history.forEach(function(entry){ kept[entry.id]=true; });
+  Object.keys(state.jobs).forEach(function(key){ if(!kept[key]) delete state.jobs[key]; });
   try{ sessionStorage.setItem("flatscan_hist",JSON.stringify(state.history)); }catch(e){}
   renderHistory();
 }
@@ -1817,16 +2027,22 @@ $("#helpbtn").addEventListener("click",function(){ $("#kbd").classList.add("show
 $("#kbd").addEventListener("click",function(){ $("#kbd").classList.remove("show"); });
 document.addEventListener("keydown",function(e){
   var tag=(e.target&&e.target.tagName)||"";
-  var typing=(tag==="INPUT"||tag==="TEXTAREA");
+  var typing=(tag==="INPUT"||tag==="TEXTAREA"||tag==="SELECT");
   if(e.key==="Escape"){
     $("#kbd").classList.remove("show"); closePops();
     if(typing && e.target.id==="evsearch"){ state.filter.q=""; renderEvidence(); }
+    if(typing && e.target.id==="iocsearch"){ state.iocf.q=""; renderIndicators(state.result); }
     return;
   }
   if(typing) return;
   if(e.key==="?"){ e.preventDefault(); $("#kbd").classList.toggle("show"); return; }
   if(e.key==="t"){ toggleTheme(); return; }
-  if(e.key==="/"){ e.preventDefault(); selectTab("evidence"); var s=$("#evsearch"); if(s) s.focus(); return; }
+  if(e.key==="/"){
+    e.preventDefault();
+    if(state.tab!=="indicators") selectTab("evidence");
+    var s=$(state.tab==="indicators"?"#iocsearch":"#evsearch"); if(s) s.focus();
+    return;
+  }
   var tabs=["evidence","indicators","config","payloads","behavior","structure","report"];
   if(e.key>="1"&&e.key<="7"){ if($("#results").style.display!=="none") selectTab(tabs[Number(e.key)-1]); return; }
   if($("#results").style.display==="none") return;
