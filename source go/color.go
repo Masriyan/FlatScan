@@ -300,6 +300,9 @@ func writeColorHashes(b *strings.Builder, result ScanResult) {
 	fmt.Fprintf(b, "  %s %s\n", dim("SHA512:"), colorize(colorCyan, result.Hashes.SHA512))
 	if result.PE != nil && result.PE.ImportHash != "" {
 		fmt.Fprintf(b, "  %s %s\n", dim("Import:"), colorize(colorCyan, result.PE.ImportHash))
+		if result.PE.Imphash != "" {
+			fmt.Fprintf(b, "  %s %s\n", dim("Imphash:"), colorize(colorCyan, result.PE.Imphash))
+		}
 	}
 }
 

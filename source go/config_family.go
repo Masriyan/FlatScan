@@ -23,7 +23,8 @@ var (
 // ExtractMalwareConfig builds the structured config view. It runs after family
 // classification and IOC extraction so it can attach the family label and reuse
 // the triaged IOCs.
-func ExtractMalwareConfig(result *ScanResult, corpus string) {
+// text must keep its original case (see configSourceText).
+func ExtractMalwareConfig(result *ScanResult, text string) {
 	if result == nil {
 		return
 	}
@@ -37,25 +38,23 @@ func ExtractMalwareConfig(result *ScanResult, corpus string) {
 		}
 	}
 
-	// C2: actionable network IOCs (drop benign/namespace noise via the classifier).
-	//
-	// Plain append inside these loops: the IOC slices are already deduplicated,
-	// and uniqueSorted below collapses the combined list anyway. appendUnique
-	// rebuilds a map of everything accumulated so far on each value, so a
-	// sample with many indicators paid O(n^2) for a dedup that is redundant
-	// twice over.
-	for _, u := range result.IOCs.URLs {
-		if actionableIOCCategory(classifyIOCValue("url", u).Category) {
-			cfg.C2 = append(cfg.C2, u)
+	// Network indicators that are specific to the sample.
+	urls, domains := detectionNetworkValues(result.IOCs)
+	endpoints := append(append([]string{}, urls...), domains...)
+	for _, ip := range result.IOCs.IPv4 {
+		if actionableIOCCategory(classifyIOCValue("ipv4", ip).Category) {
+			endpoints = append(endpoints, ip)
 		}
 	}
-	for _, d := range result.IOCs.Domains {
-		if actionableIOCCategory(classifyIOCValue("domain", d).Category) {
-			cfg.C2 = append(cfg.C2, d)
-		}
+	endpoints = limitStrings(uniqueSorted(endpoints), 25)
+	// Almost every program contains an address of some kind, so an endpoint is
+	// called C2 only when something else says the file is malicious.
+	corroborated := hasC2Corroboration(result)
+	if corroborated {
+		cfg.C2 = endpoints
+	} else {
+		cfg.NetworkObservables = endpoints
 	}
-	cfg.C2 = append(cfg.C2, result.IOCs.IPv4...)
-	cfg.C2 = limitStrings(uniqueSorted(cfg.C2), 25)
 
 	cfg.Mutexes = result.IOCs.Mutexes
 	cfg.Wallets = result.IOCs.CryptoWallets
@@ -70,9 +69,9 @@ func ExtractMalwareConfig(result *ScanResult, corpus string) {
 	cfg.Webhooks = uniqueSorted(cfg.Webhooks)
 
 	// Telegram bot tokens, campaign/build IDs, version — from the corpus.
-	cfg.BotTokens = uniqueSorted(telegramBotRe.FindAllString(corpus, 8))
-	cfg.CampaignID = uniqueSorted(firstSubmatches(campaignRe, corpus, 8))
-	versions := firstSubmatches(versionRe, corpus, 6)
+	cfg.BotTokens = uniqueSorted(telegramBotRe.FindAllString(text, 8))
+	cfg.CampaignID = uniqueSorted(firstSubmatches(campaignRe, text, 8))
+	versions := firstSubmatches(versionRe, text, 6)
 	cfg.Version = uniqueSorted(versions)
 
 	if malwareConfigEmpty(cfg) {
@@ -82,7 +81,7 @@ func ExtractMalwareConfig(result *ScanResult, corpus string) {
 
 	// A recovered operator config is strong, actionable intelligence.
 	count := len(cfg.C2) + len(cfg.Mutexes) + len(cfg.BotTokens) + len(cfg.Webhooks) + len(cfg.Wallets) + len(cfg.CampaignID)
-	if count == 0 {
+	if count == 0 || !corroborated && len(cfg.BotTokens)+len(cfg.Webhooks) == 0 {
 		return
 	}
 	conf := clampInt(50+count*5, 0, 92)
@@ -102,6 +101,30 @@ func ExtractMalwareConfig(result *ScanResult, corpus string) {
 		count, conf)
 }
 
+// configSourceText joins the strings that can carry bot tokens, campaign IDs or
+// versions, keeping their original case. The shared corpus is lowercased, and
+// these values are case-sensitive: a lowercased Telegram token or campaign ID
+// matches nothing when it is searched for.
+func configSourceText(extracted []ExtractedString, decoded []DecodedArtifact) string {
+	var b strings.Builder
+	add := func(value string) {
+		if len(value) > 1<<16 || b.Len()+len(value) >= 8<<20 {
+			return
+		}
+		if hasAny(strings.ToLower(value), "bot", "campaign", "build", "group", "ver") {
+			b.WriteString(value)
+			b.WriteByte('\n')
+		}
+	}
+	for _, item := range extracted {
+		add(item.Value)
+	}
+	for _, item := range decoded {
+		add(item.Preview)
+	}
+	return b.String()
+}
+
 func firstSubmatches(re *regexp.Regexp, corpus string, limit int) []string {
 	var out []string
 	for _, m := range re.FindAllStringSubmatch(corpus, limit*2) {
@@ -115,8 +138,25 @@ func firstSubmatches(re *regexp.Regexp, corpus string, limit int) []string {
 	return out
 }
 
+// hasC2Corroboration reports whether anything besides the endpoint itself
+// supports calling it command-and-control: a strong family hypothesis or a
+// high-severity finding that is not itself derived from the endpoint list.
+func hasC2Corroboration(result *ScanResult) bool {
+	for _, fm := range result.FamilyMatches {
+		if fm.Score >= 70 || fm.Score >= 60 && len(fm.Evidence) >= 2 {
+			return true
+		}
+	}
+	for _, f := range result.Findings {
+		if f.Score >= 20 && severityRank(f.Severity) >= severityRank("High") && f.Category != "Packing" {
+			return true
+		}
+	}
+	return false
+}
+
 func malwareConfigEmpty(c *MalwareConfig) bool {
-	return len(c.C2) == 0 && len(c.Mutexes) == 0 && len(c.BotTokens) == 0 &&
+	return len(c.C2) == 0 && len(c.NetworkObservables) == 0 && len(c.Mutexes) == 0 && len(c.BotTokens) == 0 &&
 		len(c.Webhooks) == 0 && len(c.Wallets) == 0 && len(c.CampaignID) == 0 &&
 		len(c.BuildID) == 0 && len(c.Version) == 0
 }

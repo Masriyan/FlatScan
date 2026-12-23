@@ -14,6 +14,11 @@ func TestParseFlagsRejectsConflicts(t *testing.T) {
 		{"ci+interactive", []string{"--ci", "--interactive", "-f", "/bin/ls"}},
 		{"badport", []string{"--web", "--web-port", "99999"}},
 		{"badinterval", []string{"--dir", "/tmp", "--watch", "--watch-interval", "0"}},
+		// The flag package stops at the first positional argument, so every
+		// flag after it (-q, --json -) used to be dropped without a word.
+		{"stray positional drops later flags", []string{"-f", "/bin/ls", "extra", "-q"}},
+		{"bare file without -f", []string{"/bin/ls", "-m", "deep"}},
+		{"file+dir", []string{"-f", "/bin/ls", "--dir", "/tmp"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

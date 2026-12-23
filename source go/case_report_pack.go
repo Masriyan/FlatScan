@@ -10,9 +10,21 @@ import (
 )
 
 func WriteReportPack(dir string, result ScanResult, cfg Config) error {
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	dir = filepath.Clean(dir)
+	parent := filepath.Dir(dir)
+	if err := os.MkdirAll(parent, 0o700); err != nil {
 		return err
 	}
+	if _, err := os.Lstat(dir); err == nil {
+		return fmt.Errorf("report pack destination already exists: %s", dir)
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	stage, err := os.MkdirTemp(parent, ".flatscan-pack-")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.RemoveAll(stage) }()
 	base := reportBaseName(result)
 	outputs := []struct {
 		name string
@@ -35,30 +47,61 @@ func WriteReportPack(dir string, result ScanResult, cfg Config) error {
 		{base + ".stix.json", func(path string) error { return WriteSTIXBundle(path, result) }},
 		{base + ".executive.md", func(path string) error { return os.WriteFile(path, []byte(RenderExecutiveMarkdown(result)), 0o644) }},
 	}
+	names := make([]string, 0, len(outputs)+1)
 	for _, output := range outputs {
-		if err := output.fn(filepath.Join(dir, output.name)); err != nil {
+		if err := output.fn(filepath.Join(stage, output.name)); err != nil {
 			return fmt.Errorf("%s: %w", output.name, err)
 		}
+		names = append(names, output.name)
 	}
-	return nil
+	manifest, err := json.MarshalIndent(struct {
+		SHA256 string   `json:"sha256"`
+		Status string   `json:"status"`
+		Files  []string `json:"files"`
+	}{result.Hashes.SHA256, "complete", append(names, "manifest.json")}, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(stage, "manifest.json"), append(manifest, '\n'), 0o600); err != nil {
+		return err
+	}
+	return os.Rename(stage, dir)
+}
+
+func executiveLiteral(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == ' ' {
+			b.WriteRune(r)
+		} else {
+			fmt.Fprintf(&b, "&#%d;", r)
+		}
+	}
+	return b.String()
 }
 
 func RenderExecutiveMarkdown(result ScanResult) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# FlatScan Executive Summary\n\n")
-	fmt.Fprintf(&b, "- Sample: `%s`\n", result.FileName)
+	fmt.Fprintf(&b, "- Sample: %s\n", executiveLiteral(result.FileName))
+	if result.TruncatedAnalysis {
+		fmt.Fprintf(&b, "- Partial coverage: %d of %d bytes analyzed\n", result.AnalyzedBytes, result.Size)
+	}
+	if result.StringsTruncated {
+		b.WriteString("- String extraction limit reached\n")
+	}
 	fmt.Fprintf(&b, "- Verdict: **%s** (%d/100)\n", result.Verdict, result.RiskScore)
-	fmt.Fprintf(&b, "- Classification: %s\n", reportClassification(result))
+	fmt.Fprintf(&b, "- Classification: %s\n", executiveLiteral(reportClassification(result)))
 	fmt.Fprintf(&b, "- SHA256: `%s`\n", result.Hashes.SHA256)
 	fmt.Fprintf(&b, "- Findings: %d\n", len(result.Findings))
 	fmt.Fprintf(&b, "- IOCs: %d\n", IOCCount(result.IOCs))
 	if result.Profile.ExecutiveAssessment != "" {
-		fmt.Fprintf(&b, "\n## Assessment\n\n%s\n", result.Profile.ExecutiveAssessment)
+		fmt.Fprintf(&b, "\n## Assessment\n\n%s\n", executiveLiteral(result.Profile.ExecutiveAssessment))
 	}
 	if len(result.FamilyMatches) > 0 {
 		fmt.Fprintf(&b, "\n## Family Hypotheses\n\n")
 		for _, family := range result.FamilyMatches {
-			fmt.Fprintf(&b, "- %s (%s): %s\n", family.Family, family.Confidence, strings.Join(family.Evidence, ", "))
+			fmt.Fprintf(&b, "- %s (%s): %s\n", executiveLiteral(family.Family), executiveLiteral(family.Confidence), executiveLiteral(strings.Join(family.Evidence, ", ")))
 		}
 	}
 	if len(result.Profile.RecommendedActions) > 0 {

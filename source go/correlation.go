@@ -29,6 +29,10 @@ type evidenceCluster struct {
 	Technique string
 	Recommend string
 	Groups    []clusterGroup
+	// Anchor, when set, lists tokens of which at least one must be present.
+	// It holds the ones specific to the capability; without it two generic
+	// groups (a crash handler's dbghelp.dll plus OpenProcess) were enough.
+	Anchor    []string
 	MinGroups int // distinct groups that must match before the cluster fires
 	BaseScore int // score at MinGroups; +scoreStep per additional group
 	ScoreStep int
@@ -45,10 +49,11 @@ var correlationClusters = []evidenceCluster{
 		Technique: "OS Credential Dumping (T1003)",
 		Recommend: "Collect host triage for LSASS/SAM access and rotate credentials exposed on affected endpoints.",
 		Groups: []clusterGroup{
-			{"credential store", []string{"lsass", "ntds.dit", "\\sam", "hklm\\sam", "security hive", "sam database"}},
+			{"credential store", []string{"lsass", "ntds.dit", "config\\sam", "hklm\\sam", "machine\\sam", "security hive", "sam database"}},
 			{"dump mechanism", []string{"minidumpwritedump", "sekurlsa", "logonpasswords", "lsadump", "comsvcs.dll", "procdump", "dbghelp.dll"}},
 			{"process access", []string{"openprocess", "readprocessmemory", "ntreadvirtualmemory", "ntopenprocess"}},
 		},
+		Anchor:    []string{"lsass", "ntds.dit", "config\\sam", "hklm\\sam", "machine\\sam", "sekurlsa", "logonpasswords", "lsadump"},
 		MinGroups: 2,
 		BaseScore: 20,
 		ScoreStep: 6,
@@ -81,6 +86,7 @@ var correlationClusters = []evidenceCluster{
 			{"window context", []string{"getforegroundwindow", "getwindowtext", "getkeyboardlayout"}},
 			{"buffer/log", []string{"keylog", "[backspace]", "[enter]", "logfile", "clipboard"}},
 		},
+		Anchor:    []string{"getasynckeystate", "setwindowshookex", "getkeyboardstate", "getrawinputdata", "keylog"},
 		MinGroups: 2,
 		BaseScore: 14,
 		ScoreStep: 5,
@@ -94,6 +100,9 @@ func RunCorrelationClusters(result *ScanResult, corpus string) {
 		return
 	}
 	for _, cluster := range correlationClusters {
+		if len(cluster.Anchor) > 0 && !hasAny(corpus, cluster.Anchor...) {
+			continue
+		}
 		matched, labels := cluster.evaluate(corpus)
 		if matched < cluster.MinGroups {
 			continue

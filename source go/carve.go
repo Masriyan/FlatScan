@@ -116,7 +116,13 @@ func carveArtifacts(data []byte, limit int) []CarvedArtifact {
 	seen := map[int]struct{}{}
 	for _, magic := range carveMagics {
 		start := 0
-		for start < len(data) {
+		accepted := 0
+		// Only the first `limit` candidates by offset survive the cut below,
+		// and one magic's matches arrive in offset order, so a match past its
+		// own first `limit` can never make it. Stopping there gives the same
+		// result; without it a file of repeated "PK\x03\x04" collected and
+		// sorted millions of candidates and took minutes.
+		for start < len(data) && (limit <= 0 || accepted < limit) {
 			index := bytes.Index(data[start:], magic.Magic)
 			if index < 0 {
 				break
@@ -134,6 +140,7 @@ func carveArtifacts(data []byte, limit int) []CarvedArtifact {
 			}
 			seen[offset] = struct{}{}
 			candidates = append(candidates, candidate{offset: offset, magic: magic})
+			accepted++
 		}
 	}
 	sort.SliceStable(candidates, func(i, j int) bool {
@@ -185,6 +192,16 @@ func validCarveAt(data []byte, offset int, fileType string) bool {
 		return peOff > 0 && offset+peOff+4 <= len(data) && string(data[offset+peOff:offset+peOff+4]) == "PE\x00\x00"
 	case "DEX bytecode":
 		return offset+8 <= len(data) && data[offset+7] == 0
+	case "ELF binary":
+		// EI_CLASS, EI_DATA and EI_VERSION have only these valid values. The
+		// bare magic also appears in every program that parses ELF files.
+		return offset+7 <= len(data) &&
+			(data[offset+4] == 1 || data[offset+4] == 2) &&
+			(data[offset+5] == 1 || data[offset+5] == 2) && data[offset+6] == 1
+	case "Gzip compressed data":
+		// Deflate is the only defined method and the top three flag bits are
+		// reserved. The two-byte magic alone occurs by chance every 64 KiB.
+		return offset+10 <= len(data) && data[offset+2] == 8 && data[offset+3]&0xe0 == 0
 	default:
 		return true
 	}

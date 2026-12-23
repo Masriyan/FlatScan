@@ -1,7 +1,11 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	"io"
+	"os"
 	"regexp"
 	"sort"
 	"strings"
@@ -42,6 +46,54 @@ var mitreTechniqueRe = regexp.MustCompile(`\bt1\d{3}\b`)
 // researchArtifactScoreCap keeps a recognized detection artifact at the "Low
 // suspicion" tier: flagged for an analyst's eye, but not reported as malicious.
 const researchArtifactScoreCap = 20
+
+// contradictedScoreCap applies instead when the file can run. Everything this
+// guard looks at is a string, and a malware author can append strings: two extra
+// phrases were enough to take a sample from 100 to 20. For an executable,
+// indicator breadth is therefore evidence *against* a confident verdict, not
+// evidence of safety. The score is held just below "Likely malicious", which
+// still fails the default --ci threshold and still asks for a review.
+const contradictedScoreCap = 79
+
+// passiveContentType reports whether a file type is read rather than run.
+// Anything not listed is treated as able to execute.
+func passiveContentType(fileType string) bool {
+	switch fileType {
+	case "", "text", "HTML document", "PDF document":
+		return true
+	}
+	return false
+}
+
+// researchArtifactCap picks the cap for a file the guard has recognized. The
+// one executable that keeps the low cap is the running FlatScan binary, because
+// that is established by its hash rather than by its strings.
+func researchArtifactCap(result *ScanResult) int {
+	if passiveContentType(result.FileType) || isRunningBinary(result.Hashes.SHA256) {
+		return researchArtifactScoreCap
+	}
+	return contradictedScoreCap
+}
+
+func isRunningBinary(digest string) bool {
+	if digest == "" {
+		return false
+	}
+	path, err := os.Executable()
+	if err != nil {
+		return false
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer file.Close() //nolint:errcheck // read-only handle: Close discards nothing
+	sum := sha256.New()
+	if _, err := io.Copy(sum, file); err != nil {
+		return false
+	}
+	return strings.EqualFold(digest, hex.EncodeToString(sum.Sum(nil)))
+}
 
 // AssessResearchArtifact populates result.BenignContext when the file looks like
 // a detection/analysis artifact rather than a live sample. It must run after the
@@ -93,7 +145,7 @@ func AssessResearchArtifact(result *ScanResult, corpus string) {
 		Archetypes:    archetypes,
 		ToolMarkers:   markers,
 		MITRETechRefs: mitreRefs,
-		ScoreCap:      researchArtifactScoreCap,
+		ScoreCap:      researchArtifactCap(result),
 	}
 
 	withdrawFamilyAttribution(result)

@@ -216,14 +216,19 @@ func RunBatchScan(cfg Config) error {
 	// Write JSON batch summary if requested
 	if cfg.BatchJSONPath != "" {
 		if err := writeBatchJSON(cfg.BatchJSONPath, results, elapsed); err != nil {
-			fmt.Fprintf(os.Stderr, "batch-json write failed: %v\n", err)
+			return fmt.Errorf("batch-json write failed: %w", err)
 		}
 	}
 
 	// Risk-based exit code mirrors the single-file matrix: 20 if any file is
 	// malicious, 10 if any is suspicious/over CI threshold, else 0.
-	worst := 0
+	// A file that could not be scanned is not a clean file, so a batch with
+	// errors and no other result exits 1.
+	worst, failed := 0, 0
 	for _, r := range results {
+		if r.Error != "" {
+			failed++
+		}
 		if r.Error == "" && r.Score > worst {
 			worst = r.Score
 		}
@@ -235,6 +240,8 @@ func RunBatchScan(cfg Config) error {
 		batchExitCode = 10
 	case !cfg.CI && worst >= 30:
 		batchExitCode = 10
+	case failed > 0:
+		batchExitCode = 1
 	}
 
 	return nil

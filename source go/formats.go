@@ -12,7 +12,6 @@ import (
 	"encoding/xml"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -88,23 +87,52 @@ func DetectFileType(data []byte, path string) string {
 }
 
 func AnalyzeFormats(result *ScanResult, cfg Config, data []byte, debugf debugLogger) error {
+	// Standalone callers supply their own bytes or a path, but never mix them.
+	if data != nil {
+		return analyzeFormats(result, cfg, data, bytes.NewReader(data), int64(len(data)), newFormatBudget(), debugf)
+	}
+	snapshot, err := captureScanSnapshot(result.Target, maxScanInputBytes, cfg.MaxAnalyzeBytes, nil)
+	if err != nil {
+		return err
+	}
+	defer snapshot.close()
+	return analyzeFormats(result, cfg, snapshot.data, snapshot, snapshot.size, newFormatBudget(), debugf)
+}
+
+func analyzeFormats(result *ScanResult, cfg Config, data []byte, input io.ReaderAt, size int64, budget *formatBudget, debugf debugLogger) error {
 	switch result.FileType {
 	case "PE executable":
-		return analyzePE(result, cfg, data)
+		return analyzePE(result, cfg, data, input)
 	case "ELF binary":
-		return analyzeELF(result, cfg)
+		return analyzeELF(result, cfg, input)
 	case "Mach-O binary":
-		return analyzeMachO(result, cfg)
+		return analyzeMachO(result, cfg, input)
 	case "DEX bytecode":
-		return analyzeStandaloneDEX(result, cfg, data, debugf)
-	case "APK package":
-		if err := analyzeAPK(result, cfg, debugf); err != nil {
-			AddFindingDetailed(result, "Low", "Android", "APK parser warning", err.Error(), 2, 0, "Discovery", "Application Discovery", "Open the APK with dedicated Android tooling if the ZIP parser succeeds but APK metadata is incomplete.")
-			debugf("apk parser error: %v", err)
+		return analyzeStandaloneDEX(result, cfg, data, budget, debugf)
+	case "APK package", "ZIP container", "JAR package", "Office Open XML document":
+		files, err := openBoundedZIP(input, size, budget)
+		if err != nil {
+			return err
 		}
-		return analyzeZIP(result, cfg, debugf)
-	case "ZIP container", "JAR package", "Office Open XML document":
-		return analyzeZIP(result, cfg, debugf)
+		total := len(files)
+		entryLimit := min(max(cfg.MaxArchiveFiles, 0), 5000)
+		if len(files) > entryLimit {
+			addFormatCoverage(result, fmt.Sprintf("ZIP entry limit: inspecting %d of %d entries", entryLimit, len(files)))
+			files = files[:entryLimit]
+		}
+		if result.FileType == "APK package" {
+			analyzeAPK(result, cfg, files, total, budget, debugf)
+		}
+		err = analyzeZIP(result, cfg, files, budget, debugf)
+		if result.FileType == "ZIP container" && cfg.Mode != "quick" {
+			analyzeZIPPackage(result, files, budget)
+		}
+		return err
+	case "Gzip compressed data":
+		if isTar, err := analyzeGzipPackage(result, io.NewSectionReader(input, 0, size)); isTar {
+			return err
+		}
+		AddFinding(result, "Info", "Container", "Compressed or archived content", result.FileType+" detected; only ZIP-family containers and tar.gz packages are recursively inspected", 0, 0)
 	case "Windows shortcut":
 		return analyzeLNK(result, cfg, data)
 	case "PDF document":
@@ -114,14 +142,14 @@ func AnalyzeFormats(result *ScanResult, cfg Config, data []byte, debugf debugLog
 			return analyzeScript(result, cfg, data)
 		}
 		if strings.Contains(result.FileType, "compressed") || strings.Contains(result.FileType, "archive") {
-			AddFinding(result, "Info", "Container", "Compressed or archived content", result.FileType+" detected; only ZIP-family containers are recursively inspected", 0, 0)
+			AddFinding(result, "Info", "Container", "Compressed or archived content", result.FileType+" detected; only ZIP-family containers and tar.gz packages are recursively inspected", 0, 0)
 		}
 	}
 	return nil
 }
 
-func analyzePE(result *ScanResult, cfg Config, data []byte) error {
-	file, err := pe.Open(result.Target)
+func analyzePE(result *ScanResult, cfg Config, data []byte, input io.ReaderAt) error {
+	file, err := pe.NewFile(input)
 	if err != nil {
 		return err
 	}
@@ -136,6 +164,7 @@ func analyzePE(result *ScanResult, cfg Config, data []byte) error {
 		sort.Strings(imports)
 		info.Imports = limitStrings(imports, importLimitForMode(cfg.Mode))
 		info.ImportHash = importHash(imports)
+		info.Imphash = peImphash(file, data)
 		for _, imported := range imports {
 			lower := strings.ToLower(imported)
 			if strings.Contains(lower, "_corexemain") || strings.Contains(lower, "mscoree.dll") {
@@ -235,7 +264,8 @@ func analyzePE(result *ScanResult, cfg Config, data []byte) error {
 		}
 	}
 
-	analyzePEPosture(result, info, file, data, dllChar, entryRVA, secDirOffset, secDirSize)
+	analyzePEPosture(result, info, file, data, input, dllChar, entryRVA, secDirOffset, secDirSize)
+	checkPESectionRoles(result, info)
 
 	result.PE = info
 	return nil
@@ -245,7 +275,7 @@ func analyzePE(result *ScanResult, cfg Config, data []byte) error {
 // mitigations, Rich-header hash, TLS callbacks, entry-point sanity, signer)
 // and emits Conservative posture findings. Scoring is intentionally low: a
 // single posture weakness must not tip a verdict on its own.
-func analyzePEPosture(result *ScanResult, info *PEInfo, file *pe.File, data []byte, dllChar uint16, entryRVA uint32, secDirOffset, secDirSize int64) {
+func analyzePEPosture(result *ScanResult, info *PEInfo, file *pe.File, data []byte, input io.ReaderAt, dllChar uint16, entryRVA uint32, secDirOffset, secDirSize int64) {
 	info.DllCharacteristics = dllChar
 	enabled, missing := decodeDllCharacteristics(dllChar)
 	info.SecurityFeatures = enabled
@@ -300,9 +330,8 @@ func analyzePEPosture(result *ScanResult, info *PEInfo, file *pe.File, data []by
 	// Authenticode signer.
 	if info.HasCertificate {
 		info.Signed = true
-		if f, err := os.Open(result.Target); err == nil {
-			subjects, issuers, status, selfSigned := extractPECertificates(f, secDirOffset, secDirSize)
-			f.Close() //nolint:errcheck,gosec // read-only handle: Close discards nothing
+		{
+			subjects, issuers, status, selfSigned := extractPECertificates(input, secDirOffset, secDirSize)
 			info.CertificateSubjects = subjects
 			info.CertificateIssuers = issuers
 			info.SignatureStatus = status
@@ -317,8 +346,8 @@ func analyzePEPosture(result *ScanResult, info *PEInfo, file *pe.File, data []by
 	}
 }
 
-func analyzeELF(result *ScanResult, cfg Config) error {
-	file, err := elf.Open(result.Target)
+func analyzeELF(result *ScanResult, cfg Config, input io.ReaderAt) error {
+	file, err := elf.NewFile(input)
 	if err != nil {
 		return err
 	}
@@ -425,8 +454,8 @@ func analyzeELFPosture(result *ScanResult, file *elf.File, hasSymbols, hasDynami
 	}
 }
 
-func analyzeMachO(result *ScanResult, cfg Config) error {
-	file, err := macho.Open(result.Target)
+func analyzeMachO(result *ScanResult, cfg Config, input io.ReaderAt) error {
+	file, err := macho.NewFile(input)
 	if err != nil {
 		return err
 	}
@@ -462,22 +491,10 @@ func analyzeMachO(result *ScanResult, cfg Config) error {
 // one High finding per entry floods the report without adding signal.
 const maxArchivePayloadFindings = 6
 
-func analyzeZIP(result *ScanResult, cfg Config, debugf debugLogger) error {
-	reader, err := zip.OpenReader(result.Target)
-	if err != nil {
-		return err
-	}
-	defer reader.Close()
-
-	detectMSIXPackage(result, reader.File, debugf)
-
+func analyzeZIP(result *ScanResult, cfg Config, files []*zip.File, budget *formatBudget, debugf debugLogger) error {
+	detectMSIXPackage(result, files, budget, debugf)
 	var archiveExecPayloads []string
-	entryLimit := cfg.MaxArchiveFiles
-	for index, file := range reader.File {
-		if index >= entryLimit {
-			AddFinding(result, "Info", "Container", "Archive entry inspection capped", fmt.Sprintf("only first %d entries inspected", entryLimit), 0, 0)
-			break
-		}
+	for _, file := range files {
 		reason := archiveEntryReason(file, result.FileType)
 		dataOffset, _ := file.DataOffset()
 		entry := ArchiveEntry{
@@ -501,20 +518,16 @@ func analyzeZIP(result *ScanResult, cfg Config, debugf debugLogger) error {
 			AddFindingDetailed(result, "High", "Container", "Archive bomb heuristic", fmt.Sprintf("%s expands from %d to %d bytes", file.Name, file.CompressedSize64, file.UncompressedSize64), 20, 0, "Defense Evasion", "Obfuscated Files or Information (T1027)", "Handle the archive in a constrained lab and avoid automatic extraction on production systems.")
 		}
 
-		if cfg.Mode == "quick" || file.FileInfo().IsDir() || file.UncompressedSize64 == 0 || file.UncompressedSize64 > defaultMaxArchiveReadSize {
+		if cfg.Mode == "quick" || file.FileInfo().IsDir() || file.UncompressedSize64 == 0 {
 			continue
 		}
-		handle, err := file.Open()
+		content, err := budget.readEntry(file, defaultMaxArchiveReadSize)
 		if err != nil {
-			debugf("archive entry open failed for %s: %v", file.Name, err)
-			continue
-		}
-		content, err := io.ReadAll(io.LimitReader(handle, defaultMaxArchiveReadSize))
-		handle.Close() //nolint:errcheck,gosec // read-only handle: Close discards nothing
-		if err != nil {
+			addFormatCoverage(result, "ZIP entry content: "+err.Error())
 			debugf("archive entry read failed for %s: %v", file.Name, err)
 			continue
 		}
+
 		entryType := DetectFileType(content, file.Name)
 		contentSHA := sha256.Sum256(content)
 		entry.Type = entryType
@@ -532,6 +545,10 @@ func analyzeZIP(result *ScanResult, cfg Config, debugf debugLogger) error {
 			if entry.CompressionRatio > 0.35 && entry.Entropy > 7.5 {
 				AddFindingDetailed(result, "Medium", "Packing", "Possibly encrypted PE payload inside archive", fmt.Sprintf("%s ratio=%.3f entropy=%.2f", file.Name, entry.CompressionRatio, entry.Entropy), 12, dataOffset, "Defense Evasion", "Obfuscated Files or Information (T1027)", "Prioritize unpacking or emulation of the embedded PE payload; high entropy and poor compression suggest encrypted or packed content.")
 			}
+		}
+		if !budget.chargeDecode(content) {
+			addFormatCoverage(result, "ZIP entry string decode budget exhausted")
+			continue
 		}
 		entryStrings, _, _ := ExtractStrings(content, cfg.MinStringLen, 5000)
 		MergeIOCSet(&result.IOCs, ExtractIOCsFromStrings(entryStrings))
@@ -551,7 +568,7 @@ func analyzeZIP(result *ScanResult, cfg Config, debugf debugLogger) error {
 
 var obfuscatedArchivePENameRe = regexp.MustCompile(`^([a-z]{5,8})/([a-z]{5,8})\.(exe|dll)$`)
 
-func detectMSIXPackage(result *ScanResult, files []*zip.File, debugf debugLogger) {
+func detectMSIXPackage(result *ScanResult, files []*zip.File, budget *formatBudget, debugf debugLogger) {
 	if result == nil {
 		return
 	}
@@ -572,12 +589,17 @@ func detectMSIXPackage(result *ScanResult, files []*zip.File, debugf debugLogger
 
 	info := &MSIXInfo{}
 	if manifestFile := entries["appxmanifest.xml"]; manifestFile != nil {
-		if manifestData, _, err := readZipEntryLimited(manifestFile, 2*1024*1024); err != nil {
+		if manifestData, err := budget.readEntry(manifestFile, 2*1024*1024); err != nil {
 			debugf("msix manifest read failed: %v", err)
-			AddFinding(result, "Low", "MSIX", "MSIX manifest read failed", err.Error(), 2, 0)
+			addFormatCoverage(result, "MSIX manifest read: "+err.Error())
+			return
+		} else if !budget.chargeDecode(manifestData) {
+			addFormatCoverage(result, "MSIX manifest decode budget exhausted")
+			return
 		} else if parsed, err := parseMSIXManifest(manifestData); err != nil {
 			debugf("msix manifest parse failed: %v", err)
-			AddFinding(result, "Low", "MSIX", "MSIX manifest parse failed", err.Error(), 2, 0)
+			addFormatCoverage(result, "MSIX manifest parse: "+err.Error())
+			return
 		} else {
 			info = parsed
 		}
@@ -597,8 +619,9 @@ func detectMSIXPackage(result *ScanResult, files []*zip.File, debugf debugLogger
 
 	if sigFile := entries["appxsignature.p7x"]; sigFile != nil {
 		info.SignatureSize = sigFile.UncompressedSize64
-		if sigData, _, err := readZipEntryLimited(sigFile, 4*1024*1024); err != nil {
+		if sigData, err := budget.readEntry(sigFile, 4*1024*1024); err != nil {
 			info.SignatureParseStatus = "signature read failed: " + err.Error()
+			addFormatCoverage(result, "MSIX signature: "+err.Error())
 			debugf("msix signature read failed: %v", err)
 		} else {
 			sum := sha256.Sum256(sigData)

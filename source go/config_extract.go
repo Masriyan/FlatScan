@@ -7,8 +7,7 @@ import (
 )
 
 var (
-	bitcoinAddressRe = regexp.MustCompile(`\b(?:bc1|[13])[a-zA-HJ-NP-Z0-9]{25,62}\b`)
-	mutexLikeRe      = regexp.MustCompile(`(?i)\b(?:Global\\|Local\\)?[A-Za-z0-9_\-.]{8,64}(?:mutex|mtx|lock)[A-Za-z0-9_\-.]{0,32}\b`)
+	mutexLikeRe = regexp.MustCompile(`(?i)\b(?:Global\\|Local\\)?[A-Za-z0-9_\-.]{8,64}(?:mutex|mtx|lock)[A-Za-z0-9_\-.]{0,32}\b`)
 )
 
 func ExtractCryptoAndConfig(result *ScanResult, data []byte, stringsFound []ExtractedString, cfg Config) {
@@ -59,8 +58,10 @@ func ExtractCryptoAndConfigWithCorpus(result *ScanResult, data []byte, stringsFo
 			add("ransom-note-marker", item.Encoding, "High", fmt.Sprintf("ransom note marker at offset 0x%x", item.Offset), item.Value, ExtractIOCs(item.Value))
 		}
 	}
-	for _, wallet := range bitcoinAddressRe.FindAllString(corpus, -1) {
-		add("cryptocurrency-wallet", "strings", "Medium", "Bitcoin-style wallet address", wallet, IOCSet{})
+	// Taken from the IOC set, which keeps the original case and has verified
+	// Bitcoin checksums. The corpus is lowercased, which corrupts an address.
+	for _, wallet := range result.IOCs.CryptoWallets {
+		add("cryptocurrency-wallet", "ioc:crypto-wallet", "Medium", "cryptocurrency wallet address", wallet, IOCSet{})
 	}
 	for _, artifact := range result.DecodedArtifacts {
 		if IOCCount(artifact.IOCs) > 0 {

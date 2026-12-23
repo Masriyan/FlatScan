@@ -460,8 +460,8 @@ func htmlIOCTabs(b *strings.Builder, result ScanResult) {
 		fmt.Fprintf(b, `<div class="ioc-toolbar"><input class="ioc-search" type="text" placeholder="Filter..." oninput="filterIOCs(this,'ioc-list-%s')"></div>`, tab.id)
 		fmt.Fprintf(b, `<div class="ioc-list" id="ioc-list-%s">`, tab.id)
 		for _, item := range tab.items {
-			fmt.Fprintf(b, `<div class="ioc-row"><span class="ioc-val">%s</span><button class="copy-btn" onclick="copyIOC(this,'%s')">copy</button></div>`,
-				h(item), h(item))
+			fmt.Fprintf(b, `<div class="ioc-row"><span class="ioc-val">%s</span><button class="copy-btn" onclick="copyIOC(this)">copy</button></div>`,
+				h(item))
 		}
 		b.WriteString(`</div></div>`)
 	}
@@ -601,7 +601,8 @@ func htmlTechnical(b *strings.Builder, result ScanResult) {
 		htmlKVRow(b, "Subsystem", result.PE.Subsystem)
 		htmlKVRow(b, "Entry point", result.PE.EntryPoint)
 		htmlKVRow(b, "Image base", result.PE.ImageBase)
-		htmlKVRow(b, "Import hash", result.PE.ImportHash)
+		htmlKVRow(b, "Import hash (FlatScan)", result.PE.ImportHash)
+		htmlKVRow(b, "Imphash", nonEmpty(result.PE.Imphash, imphashUnavailable))
 		htmlKVRow(b, "Managed (.NET)", fmt.Sprintf("%v", result.PE.ManagedRuntime))
 		htmlKVRow(b, "Certificate table", fmt.Sprintf("%v", result.PE.HasCertificate))
 		if result.PE.SignatureStatus != "" {
@@ -813,7 +814,10 @@ function filterIOCs(input, listId){
     row.style.display=row.querySelector('.ioc-val').textContent.toLowerCase().indexOf(q)>-1?'':'none';
   });
 }
-function copyIOC(btn, val){
+// The value is read from the page. Passed as a JavaScript string literal its
+// backslashes were treated as escapes, so Windows paths were copied corrupted.
+function copyIOC(btn){
+  var val = btn.previousElementSibling.textContent;
   navigator.clipboard.writeText(val).then(function(){
     btn.textContent='✓';
     btn.classList.add('copied');

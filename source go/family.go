@@ -50,19 +50,38 @@ func ClassifyMalwareFamiliesWithCorpus(result *ScanResult, stringsFound []Extrac
 	if hasFinding(result.Findings, "Credential Access") && (hasFinding(result.Findings, "Exfiltration") || len(result.IOCs.URLs) > 0) {
 		add("Information stealer", "stealer", "High", 88, "credential access and exfiltration/network indicators")
 	}
-	if hasAny(corpus, "encrypted_key", "login data", "cookies", "chromium", "cryptunprotectdata") && !isAndroidPackage(*result) {
+	// The words "cookies" and "chromium" alone used to assign this label at High
+	// confidence, including to plain documentation.
+	if hasFindingTitle(result.Findings, "Browser credential theft") || hasFindingTitle(result.Findings, "Chromium credential decryption workflow") {
 		add("Browser credential stealer", "stealer", "High", 86, "browser secret and crypto markers")
 	}
 	if firstMatchingURL(result.IOCs.URLs, "discord.com/api/webhooks", "discordapp.com/api/webhooks") != "" || hasAny(corpus, "discordapp.com/api/v8/users/@me") {
 		add("Discord token/webhook stealer", "stealer", "High", 84, "Discord webhook or API indicators")
 	}
-	if hasFinding(result.Findings, "Network") && (hasAny(corpus, "urldownloadtofile", "downloadstring", "winhttpopen") || len(result.CarvedArtifacts) > 0) {
+	carvedExecutables := 0
+	for _, artifact := range result.CarvedArtifacts {
+		if isExecutablePayloadType(artifact.Type) {
+			carvedExecutables++
+		}
+	}
+	if hasFinding(result.Findings, "Network") && (hasAny(corpus, "urldownloadtofile", "downloadstring", "winhttpopen") || carvedExecutables > 0) {
 		add("Downloader or loader", "loader", "Medium-High", 72, "download APIs or embedded payloads")
 	}
-	if hasFindingTitle(result.Findings, "Process injection API chain") || hasAny(corpus, "createremotethread", "writeprocessmemory", "virtualallocex") {
+	if hasFindingTitle(result.Findings, "Process injection API chain") || hasFindingTitle(result.Findings, "Capability: Process injection") {
 		add("Injection-capable loader", "loader", "Medium-High", 70, "process injection API cluster")
 	}
-	if hasAny(corpus, "keylogger", "getasynckeystate", "screenshot", "reverse shell", "remote desktop", "vnc") {
+	remoteControl := 0
+	for _, present := range []bool{
+		hasAny(corpus, "keylogger", "getasynckeystate"),
+		hasAny(corpus, "screenshot", "screencapture", "copyfromscreen"),
+		hasAny(corpus, "reverse shell", "remote shell"),
+		hasAny(corpus, "remote desktop", "hidden vnc") || hasAnyWord(corpus, "hvnc"),
+	} {
+		if present {
+			remoteControl++
+		}
+	}
+	if remoteControl >= 2 {
 		add("Remote access trojan", "rat", "Medium", 62, "remote-control, keylogging, or screenshot strings")
 	}
 	if isAndroidPackage(*result) {
@@ -76,7 +95,8 @@ func ClassifyMalwareFamiliesWithCorpus(result *ScanResult, stringsFound []Extrac
 			add("Android loader/riskware", "android", "Medium", 60, "dynamic code loading or embedded payload indicators")
 		}
 	}
-	if hasAny(corpus, "<?php", "passthru(", "shell_exec(", "eval($_", "move_uploaded_file") {
+	if hasAny(corpus, "eval($_", "assert($_", "passthru($_", "shell_exec($_", "system($_") ||
+		hasAny(corpus, "<?php") && hasAny(corpus, "passthru(", "shell_exec(", "eval(base64_decode", "eval(gzinflate") {
 		add("PHP webshell or offensive web toolkit", "webshell", "Medium", 58, "PHP upload, eval, or shell execution strings")
 	}
 	if score, evidence := magniberScore(result); score >= 60 {
@@ -86,8 +106,8 @@ func ClassifyMalwareFamiliesWithCorpus(result *ScanResult, stringsFound []Extrac
 		}
 		add("Magniber ransomware", "ransomware", confidence, score, evidence...)
 	}
-	if len(result.CarvedArtifacts) > 0 {
-		add("Packed or bundled payload", "dropper", "Medium", 55, fmt.Sprintf("%d carved artifacts", len(result.CarvedArtifacts)))
+	if carvedExecutables > 0 {
+		add("Packed or bundled payload", "dropper", "Medium", 55, fmt.Sprintf("%d carved executables", carvedExecutables))
 	}
 
 	// Named-family fingerprints (multi-signal). Scored above the generic buckets

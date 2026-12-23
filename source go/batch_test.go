@@ -170,6 +170,7 @@ func TestRunBatchScanSurfacesScanErrors(t *testing.T) {
 	t.Cleanup(func() { batchScan = prevScan })
 
 	prevExit := batchExitCode
+	batchExitCode = 0
 	t.Cleanup(func() { batchExitCode = prevExit })
 
 	jsonPath := filepath.Join(t.TempDir(), "batch.json")
@@ -188,5 +189,8 @@ func TestRunBatchScanSurfacesScanErrors(t *testing.T) {
 	summary := readBatchSummary(t, jsonPath)
 	if summary.Scanned != 2 || summary.Errors != 1 {
 		t.Fatalf("Scanned/Errors = %d/%d, want 2/1", summary.Scanned, summary.Errors)
+	}
+	if batchExitCode != 1 {
+		t.Fatalf("exit code = %d, want 1: an unscanned file must not read as clean", batchExitCode)
 	}
 }

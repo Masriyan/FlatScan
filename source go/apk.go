@@ -108,21 +108,16 @@ var androidAPIPatterns = []androidAPIPattern{
 	{"crypto", "Android/Java cryptography use", "Medium", []string{"javax/crypto/cipher", "secretkeyspec", "aes/", "rsa/", "pbkdf2", "messageDigest"}},
 }
 
-func analyzeAPK(result *ScanResult, cfg Config, debugf debugLogger) error {
-	reader, err := zip.OpenReader(result.Target)
-	if err != nil {
-		return err
-	}
-	defer reader.Close()
-
+func analyzeAPK(result *ScanResult, cfg Config, files []*zip.File, total int, budget *formatBudget, debugf debugLogger) {
 	info := &APKInfo{
 		ManifestFormat: "not found",
-		FileCount:      len(reader.File),
+		FileCount:      total,
 	}
 	dexLimit := dexFileLimitForMode(cfg.Mode)
 	dexParsed := 0
+	manifestSeen := false
 
-	for _, file := range reader.File {
+	for _, file := range files {
 		if file.FileInfo().IsDir() {
 			continue
 		}
@@ -131,36 +126,45 @@ func analyzeAPK(result *ScanResult, cfg Config, debugf debugLogger) error {
 
 		switch {
 		case lower == "androidmanifest.xml":
-			data, truncated, err := readZipEntryLimited(file, apkManifestReadMax)
+			if manifestSeen {
+				addFormatCoverage(result, "duplicate APK manifest skipped")
+				continue
+			}
+			manifestSeen = true
+			data, err := budget.readEntry(file, apkManifestReadMax)
 			if err != nil {
-				debugf("apk manifest read failed: %v", err)
+				addFormatCoverage(result, "APK manifest read: "+err.Error())
+				continue
+			}
+			if !budget.chargeDecode(data) {
+				addFormatCoverage(result, "APK manifest decode budget exhausted")
 				continue
 			}
 			manifestInfo, manifestStrings, err := parseAPKManifest(data)
 			if err != nil {
+				addFormatCoverage(result, "APK manifest parse: "+err.Error())
 				debugf("apk manifest parse failed: %v", err)
-				AddFindingDetailed(result, "Low", "Android", "Android manifest parser warning", err.Error(), 2, 0, "Discovery", "Application Discovery", "Parse AndroidManifest.xml with a dedicated Android reverse engineering tool if APK triage remains important.")
 			} else {
 				mergeAPKManifestInfo(info, manifestInfo)
-				if truncated {
-					info.ManifestFormat += " (truncated)"
-				}
 				MergeIOCSet(&result.IOCs, ExtractIOCsFromStringValues(manifestStrings))
 			}
 		case strings.HasSuffix(lower, ".dex"):
 			if dexParsed >= dexLimit {
+				addFormatCoverage(result, "APK DEX file limit reached")
 				continue
 			}
-			data, truncated, err := readZipEntryLimited(file, apkEntryReadMax(cfg))
+			dexParsed++
+			data, err := budget.readEntry(file, apkEntryReadMax(cfg))
 			if err != nil {
-				debugf("apk dex read failed for %s: %v", name, err)
+				addFormatCoverage(result, "APK DEX read: "+err.Error())
 				continue
 			}
-			dex := analyzeDEXData(name, data, cfg)
-			dex.StringsTruncated = dex.StringsTruncated || truncated
+			dex := analyzeDEXData(name, data, cfg, budget)
+			if dex.StringsTruncated {
+				addFormatCoverage(result, "DEX string decoding incomplete")
+			}
 			result.DEXFiles = append(result.DEXFiles, dex)
 			mergeDEXEvidence(result, dex)
-			dexParsed++
 		}
 
 		switch {
@@ -184,11 +188,13 @@ func analyzeAPK(result *ScanResult, cfg Config, debugf debugLogger) error {
 	sortAPKInfo(info)
 	result.APK = info
 	addAPKFindings(result)
-	return nil
 }
 
-func analyzeStandaloneDEX(result *ScanResult, cfg Config, data []byte, debugf debugLogger) error {
-	dex := analyzeDEXData(result.FileName, data, cfg)
+func analyzeStandaloneDEX(result *ScanResult, cfg Config, data []byte, budget *formatBudget, debugf debugLogger) error {
+	dex := analyzeDEXData(result.FileName, data, cfg, budget)
+	if dex.StringsTruncated {
+		addFormatCoverage(result, "DEX string decoding incomplete")
+	}
 	result.DEXFiles = append(result.DEXFiles, dex)
 	mergeDEXEvidence(result, dex)
 	addDEXFindings(result)
@@ -347,6 +353,13 @@ func parseAndroidManifestEvents(data []byte) ([]androidManifestEvent, []string, 
 	return events, stringsFound, "binary AXML", err
 }
 
+const (
+	maxManifestRecords     = 4096
+	maxManifestStringBytes = 4096
+)
+
+var errAPKManifestBudget = errors.New("APK manifest decode limit reached")
+
 func parsePlainXMLManifest(data []byte) ([]androidManifestEvent, []string, error) {
 	decoder := xml.NewDecoder(bytes.NewReader(data))
 	var events []androidManifestEvent
@@ -359,11 +372,20 @@ func parsePlainXMLManifest(data []byte) ([]androidManifestEvent, []string, error
 		if err != nil {
 			return events, stringValues, err
 		}
+		if len(events) >= maxManifestRecords {
+			return nil, nil, errAPKManifestBudget
+		}
 		switch typed := token.(type) {
 		case xml.StartElement:
+			if len(typed.Name.Local) > maxManifestStringBytes || len(typed.Attr) > maxManifestRecords-len(stringValues) {
+				return nil, nil, errAPKManifestBudget
+			}
 			attrs := make(map[string]string)
 			for _, attr := range typed.Attr {
 				key := attr.Name.Local
+				if len(key) > maxManifestStringBytes || len(attr.Value) > maxManifestStringBytes {
+					return nil, nil, errAPKManifestBudget
+				}
 				attrs[key] = attr.Value
 				stringValues = append(stringValues, attr.Value)
 			}
@@ -389,22 +411,37 @@ func parseAXMLManifest(data []byte) ([]androidManifestEvent, []string, error) {
 	if offset < 8 {
 		offset = 8
 	}
+	recordCount := 0
 	for offset+8 <= len(data) {
+		recordCount++
+		if recordCount > maxManifestRecords {
+			return nil, nil, errAPKManifestBudget
+		}
 		chunkType := binary.LittleEndian.Uint16(data[offset : offset+2])
 		headerSize := int(binary.LittleEndian.Uint16(data[offset+2 : offset+4]))
-		chunkSize := int(binary.LittleEndian.Uint32(data[offset+4 : offset+8]))
-		if headerSize < 8 || chunkSize < headerSize || offset+chunkSize > len(data) {
-			break
+		rawSize := uint64(binary.LittleEndian.Uint32(data[offset+4 : offset+8]))
+		if headerSize < 8 || rawSize < uint64(headerSize) || rawSize > uint64(len(data)-offset) {
+			return nil, nil, errors.New("invalid AXML chunk size")
 		}
+		chunkSize := int(rawSize)
 		chunk := data[offset : offset+chunkSize]
 		switch chunkType {
 		case axmlStringPoolType:
+			if stringPool != nil {
+				return nil, nil, errors.New("duplicate AXML string pool")
+			}
 			pool, err := parseAXMLStringPool(chunk)
 			if err != nil {
 				return events, stringPool, err
 			}
 			stringPool = pool
 		case axmlStartElement:
+			if len(chunk) >= 30 {
+				recordCount += int(binary.LittleEndian.Uint16(chunk[28:30]))
+			}
+			if recordCount > maxManifestRecords {
+				return nil, nil, errAPKManifestBudget
+			}
 			event, ok := parseAXMLStartElement(chunk, stringPool)
 			if ok {
 				events = append(events, event)
@@ -428,29 +465,48 @@ func parseAXMLStringPool(chunk []byte) ([]string, error) {
 		return nil, fmt.Errorf("AXML string pool too small")
 	}
 	headerSize := int(binary.LittleEndian.Uint16(chunk[2:4]))
-	stringCount := int(binary.LittleEndian.Uint32(chunk[8:12]))
+	count := uint64(binary.LittleEndian.Uint32(chunk[8:12]))
 	flags := binary.LittleEndian.Uint32(chunk[16:20])
-	stringsStart := int(binary.LittleEndian.Uint32(chunk[20:24]))
-	if headerSize < 28 || stringsStart <= 0 || stringsStart > len(chunk) {
-		return nil, fmt.Errorf("invalid AXML string pool header")
+	base := uint64(binary.LittleEndian.Uint32(chunk[20:24]))
+	if headerSize < 28 || headerSize > len(chunk) || base == 0 || base > uint64(len(chunk)) || count > uint64(len(chunk)-headerSize)/4 {
+		return nil, errors.New("invalid AXML string pool header")
 	}
+	if count > maxManifestRecords {
+		return nil, errAPKManifestBudget
+	}
+	stringCount := int(count)
 	offsetTable := headerSize
-	if offsetTable+stringCount*4 > len(chunk) {
-		return nil, fmt.Errorf("invalid AXML string pool offsets")
-	}
+
 	utf8Pool := flags&axmlUTF8Flag != 0
 	out := make([]string, 0, stringCount)
 	for i := 0; i < stringCount; i++ {
-		relative := int(binary.LittleEndian.Uint32(chunk[offsetTable+i*4 : offsetTable+i*4+4]))
-		start := stringsStart + relative
-		if start < 0 || start >= len(chunk) {
-			out = append(out, "")
-			continue
+		start := base + uint64(binary.LittleEndian.Uint32(chunk[offsetTable+i*4:offsetTable+i*4+4]))
+		if start >= uint64(len(chunk)) {
+			return nil, errors.New("invalid AXML string offset")
 		}
+		data := chunk[int(start):]
 		if utf8Pool {
-			out = append(out, decodeAXMLUTF8String(chunk[start:]))
+			_, n, ok := readAXMLLength8(data)
+			if !ok {
+				return nil, errors.New("invalid AXML UTF-8 length")
+			}
+			length, _, ok := readAXMLLength8(data[n:])
+			if !ok {
+				return nil, errors.New("invalid AXML UTF-8 length")
+			}
+			if length > maxManifestStringBytes {
+				return nil, errAPKManifestBudget
+			}
+			out = append(out, decodeAXMLUTF8String(data))
 		} else {
-			out = append(out, decodeAXMLUTF16String(chunk[start:]))
+			length, _, ok := readAXMLLength16(data)
+			if !ok {
+				return nil, errors.New("invalid AXML UTF-16 length")
+			}
+			if length > maxManifestStringBytes/2 {
+				return nil, errAPKManifestBudget
+			}
+			out = append(out, decodeAXMLUTF16String(data))
 		}
 	}
 	return out, nil
@@ -464,8 +520,8 @@ func parseAXMLStartElement(chunk []byte, pool []string) (androidManifestEvent, b
 	attrStart := int(binary.LittleEndian.Uint16(chunk[24:26]))
 	attrSize := int(binary.LittleEndian.Uint16(chunk[26:28]))
 	attrCount := int(binary.LittleEndian.Uint16(chunk[28:30]))
-	if attrSize <= 0 {
-		attrSize = 20
+	if attrSize < 20 {
+		return androidManifestEvent{}, false
 	}
 	attrBase := 16 + attrStart
 	if name == "" || attrBase < 0 || attrBase > len(chunk) {
@@ -666,9 +722,9 @@ func buildAPKInfoFromManifest(events []androidManifestEvent) APKInfo {
 	return info
 }
 
-func analyzeDEXData(name string, data []byte, cfg Config) DEXInfo {
+func analyzeDEXData(name string, data []byte, cfg Config, budget *formatBudget) DEXInfo {
 	info := DEXInfo{Name: name}
-	stringsFound, total, truncated, version := parseDEXStrings(data, dexStringLimitForMode(cfg.Mode))
+	stringsFound, total, truncated, version := parseDEXStrings(data, dexStringLimitForMode(cfg.Mode), budget)
 	info.Version = version
 	info.StringsTotal = total
 	info.StringsParsed = len(stringsFound)
@@ -679,56 +735,65 @@ func analyzeDEXData(name string, data []byte, cfg Config) DEXInfo {
 	return info
 }
 
-func parseDEXStrings(data []byte, limit int) ([]string, int, bool, string) {
+const maxDEXStringBytes = 4096
+
+func parseDEXStrings(data []byte, limit int, budget *formatBudget) ([]string, int, bool, string) {
 	if len(data) < dexHeaderSize || !bytes.HasPrefix(data, []byte("dex\n")) {
-		return nil, 0, false, ""
+		return nil, 0, true, ""
 	}
 	version := strings.TrimRight(string(data[4:7]), "\x00")
-	stringIDsSize := int(binary.LittleEndian.Uint32(data[56:60]))
-	stringIDsOff := int(binary.LittleEndian.Uint32(data[60:64]))
-	if stringIDsSize < 0 || stringIDsOff < 0 || stringIDsOff+stringIDsSize*4 > len(data) {
-		return nil, stringIDsSize, false, version
+	count := uint64(binary.LittleEndian.Uint32(data[56:60]))
+	table := uint64(binary.LittleEndian.Uint32(data[60:64]))
+	size := uint64(len(data))
+	if table > size || count > (size-table)/4 {
+		return nil, 0, true, version
 	}
-	parseLimit := stringIDsSize
-	truncated := false
-	if limit > 0 && parseLimit > limit {
-		parseLimit = limit
-		truncated = true
-	}
+	total := int(count)
+	parseLimit := min(min(total, limit), budget.dexStrings)
+	truncated := parseLimit < total
 	out := make([]string, 0, parseLimit)
 	for i := 0; i < parseLimit; i++ {
-		offset := stringIDsOff + i*4
-		stringDataOff := int(binary.LittleEndian.Uint32(data[offset : offset+4]))
-		if stringDataOff < 0 || stringDataOff >= len(data) {
+		if budget.decode < 5 {
+			truncated = true
+			break
+		}
+		budget.dexStrings--
+		budget.decode -= 4
+		pos := int(table) + i*4
+		start := uint64(binary.LittleEndian.Uint32(data[pos : pos+4]))
+		if start >= size {
+			truncated = true
 			continue
 		}
-		value := decodeDEXString(data[stringDataOff:])
-		if value != "" {
+		remaining := data[int(start):]
+		window := remaining[:minInt64(minInt64(int64(len(remaining)), maxDEXStringBytes), budget.decode)]
+		_, prefix, ok := readULEB128(window)
+		if !ok {
+			budget.decode -= int64(min(len(window), 5))
+			truncated = true
+			continue
+		}
+		end := bytes.IndexByte(window[prefix:], 0)
+		if end < 0 {
+			budget.decode -= int64(len(window))
+			truncated = true
+			continue
+		}
+		budget.decode -= int64(prefix + end + 1)
+		if value := strings.ToValidUTF8(string(window[prefix:prefix+end]), ""); value != "" {
 			out = append(out, value)
 		}
 	}
-	return out, stringIDsSize, truncated, version
-}
-
-func decodeDEXString(data []byte) string {
-	_, consumed, ok := readULEB128(data)
-	if !ok || consumed >= len(data) {
-		return ""
-	}
-	end := consumed
-	for end < len(data) && data[end] != 0x00 {
-		end++
-	}
-	if end <= consumed {
-		return ""
-	}
-	return strings.ToValidUTF8(string(data[consumed:end]), "")
+	return out, total, truncated, version
 }
 
 func readULEB128(data []byte) (uint32, int, bool) {
 	var value uint32
 	for i := 0; i < 5 && i < len(data); i++ {
 		b := data[i]
+		if i == 4 && b > 0x0f {
+			return 0, 0, false
+		}
 		value |= uint32(b&0x7f) << uint(7*i)
 		if b&0x80 == 0 {
 			return value, i + 1, true
@@ -1018,22 +1083,6 @@ func ExtractIOCsFromStringValues(values []string) IOCSet {
 		}
 	}
 	return ExtractIOCsFromStrings(extracted)
-}
-
-func readZipEntryLimited(file *zip.File, maxBytes int64) ([]byte, bool, error) {
-	handle, err := file.Open()
-	if err != nil {
-		return nil, false, err
-	}
-	defer handle.Close() //nolint:errcheck // read-only handle: Close discards nothing
-	data, err := io.ReadAll(io.LimitReader(handle, maxBytes+1))
-	if err != nil {
-		return nil, false, err
-	}
-	if int64(len(data)) > maxBytes {
-		return data[:maxBytes], true, nil
-	}
-	return data, false, nil
 }
 
 func apkEntryReadMax(cfg Config) int64 {

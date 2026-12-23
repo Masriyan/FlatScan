@@ -1,7 +1,8 @@
 package main
 
 import (
-	"os"
+	"bytes"
+	"encoding/json"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -334,20 +335,16 @@ func TestFalsePositiveGuardOwnBinary(t *testing.T) {
 		t.Fatalf("building self-scan target failed: %v\n%s", err, out)
 	}
 
-	// Build the config through parseFlags rather than by hand: the analysis
-	// budgets (MaxAnalyzeBytes, MinStringLen, ...) come from there, and a
-	// zero-valued budget silently reads zero bytes and scores everything 0.
-	cfg, err := parseFlags([]string{"-m", "standard", "-f", bin})
+	// The scan runs in the built binary itself. The low cap applies only to the
+	// running program, identified by hash; scanning it from this test process
+	// would make it just another executable.
+	out, err := exec.Command(bin, "-m", "standard", "-f", bin, "--json", "-", "--quiet", "--no-splash", "--no-progress", "--no-color").Output()
 	if err != nil {
-		t.Fatalf("parseFlags() error = %v", err)
+		t.Fatalf("self-scan failed: %v", err)
 	}
-	cfg.NoProgress = true
-	cfg.NoSplash = true
-	cfg.Quiet = true
-	cfg.NoColor = true
-	result, err := ScanFile(cfg, NewProgress(false, os.Stderr))
-	if err != nil {
-		t.Fatalf("ScanFile(own binary) error = %v", err)
+	var result ScanResult
+	if err := json.NewDecoder(bytes.NewReader(out[max(0, bytes.IndexByte(out, '{')):])).Decode(&result); err != nil {
+		t.Fatalf("decoding self-scan result: %v", err)
 	}
 
 	if result.BenignContext == nil {
