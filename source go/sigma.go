@@ -351,13 +351,3 @@ func androidComponentNames(values []AndroidComponent) []string {
 	}
 	return uniqueSorted(out)
 }
-
-func androidAPIIndicators(values []DEXInfo) []string {
-	var out []string
-	for _, dex := range values {
-		for _, hit := range dex.APIHits {
-			out = append(out, hit.Indicator)
-		}
-	}
-	return uniqueSorted(out)
-}

@@ -22,7 +22,7 @@ func (b *webQueueUnreadBody) Read([]byte) (int, error) {
 
 func TestWebQueueAdmission(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("TMPDIR", dir)
+	setTempDir(t, dir)
 	s := &webServer{cfg: Config{NoProgress: true, NoSplash: true, MinStringLen: 4, MaxAnalyzeBytes: 1 << 20}, jobs: make(map[string]*scanJob), scanSlots: make(chan struct{}, 1)}
 	s.scanSlots <- struct{}{} // hold the only slot until the queue is full
 
@@ -121,4 +121,12 @@ func TestWebQueueAdmission(t *testing.T) {
 	s.uploads = maxWebUploads // emulate concurrent admitted uploads
 	s.mu.Unlock()
 	assertBusy()
+}
+
+// setTempDir redirects os.TempDir. Windows reads TMP and TEMP, not TMPDIR.
+func setTempDir(t *testing.T, dir string) {
+	t.Helper()
+	for _, name := range []string{"TMPDIR", "TMP", "TEMP"} {
+		t.Setenv(name, dir)
+	}
 }

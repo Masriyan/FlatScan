@@ -15,7 +15,7 @@ import (
 )
 
 func TestWebCompareBenignScans(t *testing.T) {
-	t.Setenv("TMPDIR", t.TempDir())
+	setTempDir(t, t.TempDir())
 	rules := filepath.Join(t.TempDir(), "fixture.json")
 	if err := os.WriteFile(rules, []byte(`{"name":"Fixture","rules":[{"id":"fixture-marker","name":"Fixture marker","strings_any":["garden fixture marker"]}]}`), 0600); err != nil {
 		t.Fatal(err)

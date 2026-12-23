@@ -70,7 +70,7 @@ func validBitcoinBech32(value string) bool {
 		if digit < 0 {
 			return false
 		}
-		feed(byte(digit))
+		feed(byte(digit)) //nolint:gosec // G115: an index into a 32-character alphabet
 	}
 	return checksum == 1 || checksum == 0x2bc830a3
 }

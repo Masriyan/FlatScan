@@ -10,7 +10,7 @@ package main
 // the risk score: the highest. The others stay in the report, marked with the
 // group they belong to and ScoreSuperseded, so the arithmetic can be checked.
 
-var findingScoreGroups = map[string]string{
+var findingScoreGroups = map[string]string{ //nolint:gosec // G101: finding titles, not credentials
 	"Process injection API chain":                "process-injection",
 	"Capability: Process injection":              "process-injection",
 	"Classic DLL injection chain":                "process-injection",

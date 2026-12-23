@@ -928,18 +928,3 @@ func safeFileName(name string) string {
 	}
 	return base
 }
-
-// randBytes returns n cryptographically-random bytes, falling back to a
-// time-derived value only if the system RNG is unavailable.
-func randBytes(n int) []byte {
-	b := make([]byte, n)
-	if _, err := rand.Read(b); err != nil {
-		seed := time.Now().UnixNano()
-		for i := range b {
-			// Deliberate byte extraction from the seed, not a lossy narrowing
-			// of a meaningful quantity.
-			b[i] = byte(seed >> (uint(i) * 8)) //nolint:gosec // G115: intentional byte slicing of the fallback seed
-		}
-	}
-	return b
-}

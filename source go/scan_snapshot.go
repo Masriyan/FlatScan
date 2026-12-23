@@ -25,7 +25,7 @@ type scanSnapshot struct {
 }
 
 func (s *scanSnapshot) close() {
-	_ = s.File.Close()
+	_ = s.Close()
 	_ = os.RemoveAll(s.dir)
 }
 
@@ -42,7 +42,7 @@ func captureScanSnapshot(path string, maxInput, maxAnalysis int64, progress *Pro
 	if err != nil {
 		return nil, err
 	}
-	defer source.Close()
+	defer source.Close() //nolint:errcheck // read-only handle: Close discards nothing
 	stat, err := source.Stat()
 	if err != nil {
 		return nil, err
