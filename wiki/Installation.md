@@ -64,7 +64,7 @@ GOOS=darwin  GOARCH=arm64 go build -ldflags "-X main.version=0.10.2" -o ../dist/
 | darwin | amd64 | `flatscan-darwin-amd64` |
 | darwin | arm64 | `flatscan-darwin-arm64` |
 
-Memory-mapped reads use a native path on Linux and a portable fallback elsewhere, so all targets are fully supported.
+The analysis path is the same on every platform. Optional `--external-tools` support is partial on Windows.
 
 ## Installing Shell Completions
 

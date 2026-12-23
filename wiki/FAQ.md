@@ -10,7 +10,11 @@
 
 ### What file formats can it analyze?
 
-PE, ELF, Mach-O, APK/DEX, PDF, Office documents (docm/xlsm/pptm/MSIX), archives (zip/7z/rar/gz), scripts, and Windows `.lnk` files.
+PE, ELF, Mach-O, APK/DEX, PDF, Office Open XML and MSIX containers, ZIP archives, npm and Python packages (`.tgz`, `.tar.gz`, `.whl`, `.zip`), scripts, and Windows `.lnk` files. VBA macros are not parsed. RAR, 7z, bzip2, xz and other gzip files are identified but not opened.
+
+### How much malware does it detect?
+
+It depends on the format. On fresh samples that were not used to write the rules, 93% of ELF and 64% of PE malware scored 30 or more, against 1% and 14% of legitimate files. JScript, npm packages and Office documents are weaker. A low score is never proof that a file is clean. See the README and `Docs/audit-2026-12.md` for the figures and method.
 
 ### How is the risk score computed?
 
@@ -26,7 +30,7 @@ Score `>= 80` = Malicious (exit 20), `>= 30` = Suspicious for single files (exit
 
 ### Is the web UI safe to expose to the network?
 
-**No — do not expose it.** The web GUI binds `127.0.0.1` only and has no authentication because it is meant for the local operator. It is hardened (CSP, X-Frame-Options, HTTP timeouts, filename sanitization, XSS-safe rendering, 256 MB upload cap) but is not designed to be internet-facing. See [Web UI](Web-UI).
+**No — do not expose it.** The web GUI binds `127.0.0.1` only and has no authentication because it is meant for the local operator. It is hardened (CSP, X-Frame-Options, HTTP timeouts, Host and Origin checks, a separate worker process per scan, filename sanitization, XSS-safe rendering, 256 MB upload cap) but is not designed to be internet-facing. See [Web UI](Web-UI).
 
 ### Does carving extract malware to my disk?
 
@@ -52,7 +56,7 @@ Attribution is deliberately conservative: naming a family requires a family-name
 
 ### What outputs can it produce?
 
-Terminal report (Full/Summary/minimal), JSON, CSV, JSONL, PDF, HTML, YARA, Sigma, STIX 2.1, a flat IOC export, and a zipped report-pack. See [Output Formats](Output-Formats).
+Terminal report (Full/Summary/minimal), JSON, CSV, JSONL, PDF, HTML, YARA, Sigma, STIX 2.1, a flat IOC export, and a report pack directory. See [Output Formats](Output-Formats).
 
 ### Can I add my own detection rules?
 

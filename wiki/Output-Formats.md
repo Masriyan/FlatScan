@@ -24,13 +24,14 @@ The complete machine-readable result. Use `--json -` to stream to stdout for pip
 | `file_type` | Detected format. |
 | `hashes` | `md5`, `sha1`, `sha256`, `sha512`. |
 | `entropy`, `entropy_assessment`, `high_entropy_regions` | Whole-file and regional entropy. |
-| `findings[]` | Array of findings: `severity`, `category`, `title`, `evidence`, `score`, `offset`, `tactic`, `technique`, `recommendation`, `confidence`, `evidence_count`. |
-| `iocs` | Structured IOC set: `urls`, `domains`, `ipv4`, `ipv6`, `emails`, hashes, `cves`, `registry_keys`, `windows_paths`, `unix_paths`, `mutexes`, `named_pipes`, `crypto_wallets`, plus `classified[]` (type/value/category/confidence) and suppression log. |
-| `pe` | PE header intelligence (ASLR/DEP/CFG posture, Rich hash, TLS callbacks, Authenticode). Also `elf`, `macho`, `code`. |
+| `findings[]` | Array of findings: `severity`, `category`, `title`, `evidence`, `score`, `offset`, `tactic`, `technique`, `recommendation`, `confidence`, `evidence_count`, `score_group`, `score_superseded`. |
+| `iocs` | Structured IOC set: `urls`, `domains`, `ipv4`, `ipv6`, `emails`, hashes, `cves`, `registry_keys`, `windows_paths`, `unix_paths`, `mutexes`, `named_pipes`, `crypto_wallets`, `pe_hashes`, plus `classified[]` (type/value/category/confidence) and suppression log. |
+| `pe` | PE header intelligence (ASLR/DEP/CFG posture, Rich hash, TLS callbacks, Authenticode, `imphash`). `imphash` is the standard value used by VirusTotal and YARA; `import_hash` is FlatScan's own. Also `elf`, `macho`, `code`. |
 | `payload_tree[]` | Recursively resolved payload nodes (encoding/source/preview + nested IOCs). |
 | `similarity` | Similarity match info against the corpus. |
 | `family_matches[]` | Family hypotheses: named-family fingerprint hits plus generic buckets, ranked by `score`. |
 | `benign_context` | Present only when the false-positive guard identifies the file as a signature set, rule pack, or analysis tool: `reason`, `archetypes`, `tool_markers`, `score_cap`, `original_score`, and `suppressed_families` (family hypotheses withdrawn because this file quotes family names as references rather than exhibiting them). |
+| `decoded_artifacts[]` | Decoded strings, with `offset` and the decoding `chain`. |
 | `profile` | Analyst profile: `classification`, `malware_type`, `confidence`, `confidence_score`, `business_impact`, `key_capabilities`. |
 | `carved_artifacts[]`, `config_artifacts[]`, `dga_domains[]`, `rule_matches[]`, `plugins[]` | Supporting evidence collections. |
 
@@ -67,9 +68,9 @@ A flat, deduplicated text list of extracted IOCs (URLs, domains, IPs, hashes, et
 
 ## Report Pack (`--report-pack <dir>`)
 
-A one-shot bundle that writes **ten** artifacts into one directory: full text, summary text, JSON, PDF, HTML, executive Markdown, IOC export, YARA, Sigma, and STIX 2.1. Use it when you want a complete, portable evidence package from one command — ideal for case handoff and archival.
+A one-shot bundle that writes **ten** artifacts into one directory: full text, summary text, JSON, PDF, HTML, executive Markdown, IOC export, YARA, Sigma, and STIX 2.1. It also writes a `manifest.json`. The directory must not exist yet: FlatScan refuses to mix reports from different runs.
 
-Files are named `<sample>_<sha256[:8]>.<kind>`, so packs from different samples can share one output directory without colliding:
+Files are named `<sample>_<sha256[:8]>.<kind>`:
 
 ```
 vidar_a758ff0a.full.txt      vidar_a758ff0a.iocs.txt
@@ -79,9 +80,9 @@ vidar_a758ff0a.ciso.pdf      vidar_a758ff0a.stix.json
 vidar_a758ff0a.analyst.html  vidar_a758ff0a.executive.md
 ```
 
-`--report-pack` writes a plain directory; the web GUI serves the same ten files **zipped** from `GET /api/download/{id}/pack`.
+`--report-pack` writes a plain directory; the web GUI serves the pack **zipped** from `GET /api/download/{id}/pack`.
 
-A complete pack from a real `deep` scan is published in the repository under `reports/vidar.exe.pack/`, with a walkthrough in `reports/README.md`.
+A complete pack from a real `deep` scan is published in the repository under `reports/vidar.exe.pack/`, with a walkthrough in the README next to it. It was made with the 0.10.2 release, so a current build gives different scores.
 
 ## Choosing an Output
 

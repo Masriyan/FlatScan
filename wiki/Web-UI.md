@@ -21,17 +21,21 @@ Open `http://127.0.0.1:<port>/` in a browser on the same host. Upload a file and
 
 ## Upload Limits
 
-Uploads are capped at **256 MB** to bound memory and protect the analysis host. Oversized uploads are rejected. The same resource caps that apply to the CLI (archive-member and carve caps) apply to web scans.
+Uploads are capped at **256 MB** to bound memory and protect the analysis host. Oversized uploads are rejected. The same resource caps that apply to the CLI (archive-member and carve caps) apply to web scans. Each scan stops after 5 minutes, two scans run at a time, and at most 12 jobs are kept for up to 30 minutes.
 
 ## Result Tabs
 
-After a scan the result view organizes output into tabs, typically covering:
+After a scan the result view shows the verdict and score, and organizes the rest into seven tabs:
 
-- **Overview / Verdict** — risk score, verdict, and headline classification.
-- **Findings** — the full finding list with severity, MITRE tactic/technique, and evidence.
-- **IOCs** — extracted and classified indicators.
-- **File / PE intelligence** — format details and PE posture.
-- **Payload tree** — recursively resolved obfuscation layers.
+- **Evidence** — findings with severity, MITRE tactic/technique, evidence, and whether they add to the score.
+- **Indicators** — classified indicators with confidence, context, decode origin, search and filters.
+- **Config** — recovered configuration and secret-handling artifacts.
+- **Payloads** — recursively resolved layers and carved artifacts.
+- **Behaviour** — capabilities and expected behavior.
+- **Structure** — format details and PE posture.
+- **Report** — downloads.
+
+**Rule packs** are off by default. Scan the same file with the switch off and on, then use **Compare rule packs ON / OFF** to see what the packs change.
 
 ## Downloading Outputs
 
@@ -41,7 +45,9 @@ The result page lets you download the generated artifacts (e.g. JSON, and the ot
 
 The web server is built to safely serve results derived from live malware:
 
-- **Strict Content-Security-Policy (CSP)** to constrain what the page can load/execute.
+- **Host and Origin checks** that block DNS rebinding and cross-origin requests.
+- **A separate worker process for each scan**, so a crash or timeout fails one job. It is not an OS sandbox.
+- **Content-Security-Policy (CSP)** that blocks external resources and framing. Inline script is allowed because the UI is a single file.
 - **`X-Frame-Options`** to prevent click-jacking / framing.
 - **HTTP read/write timeouts** so slow or malicious clients cannot tie up the server.
 - **Filename sanitization** on uploads so attacker-controlled names cannot cause path traversal or injection.

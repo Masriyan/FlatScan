@@ -57,6 +57,12 @@ An out-of-range port is rejected (exit `2`). The server only ever binds loopback
 
 Analysis is bounded by design. If a very large file appears truncated in the report, it hit `--max-analyze-bytes` (default 256 MiB) — raise it deliberately if you must. Archives that stop early hit `--max-archive-files` (default 500), and carving stops at `--max-carves` (default 80). These caps protect the host from archive bombs and runaway inputs; raise them only in a controlled lab. Deep obfuscation that isn't fully unwrapped may need a higher `--resolve-depth` (max 6) or `--decode-depth` (max 5).
 
+Files larger than 1 GiB are rejected with `input exceeds ... scan limit`. The input is first copied to the temporary directory, so point `TMPDIR` to a larger disk if space runs out. Web scans stop after 5 minutes.
+
+## Report Pack Errors
+
+`report pack destination already exists` means the `--report-pack` directory is already there. Choose a new directory for each run.
+
 ## How `--debug` Helps
 
 Add `--debug` to emit verbose diagnostics (captured as `debug_log` in JSON). Use it to see which analysis passes ran, why a rule did or did not match, how the payload resolver descended, and where time was spent — the fastest way to understand an unexpected verdict before filing an issue.

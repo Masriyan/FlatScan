@@ -5,7 +5,9 @@ FlatScan is an **offline, single-binary static malware analysis tool** written i
 ## Feature Highlights
 
 - **Pure static analysis** — samples are never run; carving reports offsets/hashes only.
-- **Multi-format parsing** — PE, ELF, Mach-O, APK/DEX, PDF, Office (docm/xlsm/pptm/MSIX), archives (zip/7z/rar/gz), scripts, `.lnk`.
+- **Multi-format parsing** — PE, ELF, Mach-O, APK/DEX, PDF, Office Open XML and MSIX containers, ZIP archives, npm and Python packages, scripts, `.lnk`.
+- **Supply-chain checks** — finds package code that runs during installation, on import or at Python startup.
+- **Linux and IoT malware** — DDoS bots, router exploits, fileless loaders and shell droppers.
 - **Deep code intelligence** — x86/x64 disassembly, PE header posture (ASLR/DEP/CFG, Rich hash, TLS callbacks, Authenticode), hashdb import resolution (ROR13/DJB2/SDBM).
 - **Recursive payload resolution** — peels base64/hex/gzip/zlib/XOR/carving layers into a `payload_tree`.
 - **Named-family fingerprints** — RedLine, LummaC2, StealC, Vidar, Raccoon, Agent Tesla, FormBook, XLoader, AsyncRAT, Quasar, Remcos, XWorm, njRAT, and more. Naming a family requires a name marker plus corroborating evidence, so a packed sample falls back to a generic bucket rather than a guessed attribution.
@@ -14,7 +16,7 @@ FlatScan is an **offline, single-binary static malware analysis tool** written i
 - **Many outputs** — terminal report, JSON, CSV/JSONL, PDF, HTML, YARA, Sigma, STIX 2.1, IOC text export, and a ten-file report pack (see `reports/vidar.exe.pack/` for a published example).
 - **Five run modes** — single-file, batch, watch, interactive wizard, manual shell, plus a localhost-only web GUI.
 - **CI/CD ready** — machine-readable stderr line and a deterministic exit-code contract for gating builds.
-- **Zero third-party dependencies** except `golang.org/x/arch` (used for disassembly).
+- **Nothing to download** — `go.mod` requires no modules; the disassembler is vendored in-tree as `internal/x86asm`.
 
 ## Documentation
 
@@ -50,7 +52,7 @@ cd 'source go' && go build -ldflags "-X main.version=0.10.2" -o ../flatscan .
 - **Offline by design** — zero network calls in default mode. No sample submission, no cloud lookups.
 - **Samples are NEVER executed** — FlatScan is a pure static analyzer. It reads bytes; it does not run them.
 - **Carving is non-destructive** — embedded payloads are reported by offset and hash only; nothing is written to disk from the sample.
-- **Bounded resource use** — memory caps, archive-bomb caps, and per-scan work budgets protect the analysis host.
+- **Bounded resource use** — a 1 GiB input limit, memory caps, archive-bomb caps, and per-scan work budgets protect the analysis host.
 - **Web mode is localhost-only** — binds `127.0.0.1` with an upload cap and strict HTTP hardening.
 
 > Always analyze live malware in an isolated VM or container. See [Installation](Installation#safe-isolated-analysis-environment).

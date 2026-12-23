@@ -54,7 +54,7 @@ recommendation: Trace process creation and memory-write telemetry around first e
 | `min_entropy` | Match only if file entropy is at least this value. |
 | `max_entropy` | Match only if file entropy is at most this value. |
 
-Unknown keys produce a load warning but do not abort loading. A pack with zero valid rules fails to load.
+Unknown keys, broken expressions, duplicate IDs, unknown severities and rules without conditions produce a load warning but do not abort loading. A pack with zero valid rules fails to load.
 
 ### Matching Semantics
 

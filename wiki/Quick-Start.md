@@ -8,7 +8,7 @@ This page walks you through your first scan, how to read the result, the run mod
 ./flatscan -f suspicious.exe
 ```
 
-FlatScan reads the file (memory-mapped when possible), hashes it, detects its format, runs its analysis passes, scores the evidence, and prints a terminal report ending in a verdict line. It **never executes the sample**.
+FlatScan copies the file to a private read-only snapshot, hashes it, detects its format, runs its analysis passes, scores the evidence, and prints a terminal report ending in a verdict line. It **never executes the sample**.
 
 ## Reading the Verdict and Risk Score
 
@@ -49,7 +49,7 @@ A sixth surface, the **local web GUI** (`--web`), is documented in [Web UI](Web-
 # 4. Emit JSON to stdout and pipe into jq
 ./flatscan -f sample.bin --json - | jq '.risk_score, .verdict'
 
-# 5. Produce a zipped report-pack (JSON + PDF + HTML + IOCs + YARA/Sigma)
+# 5. Produce a report pack in a new directory (JSON + PDF + HTML + IOCs + YARA/Sigma/STIX)
 ./flatscan -f sample.bin --report-pack ./out
 
 # 6. Generate a YARA rule and a Sigma rule from the sample
@@ -58,7 +58,10 @@ A sixth surface, the **local web GUI** (`--web`), is documented in [Web UI](Web-
 # 7. Export a STIX 2.1 bundle and a flat IOC list
 ./flatscan -f sample.bin --stix sample.stix.json --extract-ioc iocs.txt
 
-# 8. Launch the local web GUI on the default port (127.0.0.1:5000)
+# 8. Check an npm or Python package before installing it
+./flatscan -f some-package-1.2.3.tgz -m standard
+
+# 9. Launch the local web GUI on the default port (127.0.0.1:5000)
 ./flatscan --web
 ```
 
