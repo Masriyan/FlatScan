@@ -31,7 +31,7 @@ input file
 [ reporting ]           terminal / JSON / CSV / JSONL / PDF / HTML / YARA / Sigma / STIX / IOC / report-pack
 ```
 
-## Source Organization (79 source files, ~26.4k non-test LOC, plus the vendored disassembler)
+## Source Organization (77 source files, ~26.3k non-test LOC, plus the vendored disassembler)
 
 The Go source under `source go/` is organized by concern. Representative files:
 
