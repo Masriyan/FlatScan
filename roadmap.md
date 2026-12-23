@@ -24,7 +24,7 @@ default path.
 
 ---
 
-## What We've Built (0.1.0 → 0.9.0)
+## What We've Built (0.1.0 → 0.10.2)
 
 ```mermaid
 graph LR
@@ -37,6 +37,7 @@ graph LR
     G --> H["v0.7.1<br/>Initial-Access Vectors"]
     H --> I["v0.8.0<br/>Code-Level Analysis"]
     I --> J["v0.9.0<br/>Detection Precision"]
+    J --> K["v0.10.x<br/>Payload Resolution"]
     style A fill:#16213e,color:#fff
     style B fill:#0f3460,color:#fff
     style C fill:#533483,color:#fff
@@ -51,6 +52,9 @@ graph LR
 
 | Version | Theme | Highlights |
 |---------|-------|-----------|
+| **Unreleased** | Evidence and Fresh Threats | npm and Python package analysis, Linux/IoT/macOS and shell-dropper detections, evidence groups in scoring, standard imphash, XOR-hidden strings, packing structure checks, web worker isolation and limits, rule-pack comparison. Measured on fresh samples; see [`Docs/audit-2026-12.md`](Docs/audit-2026-12.md). |
+| **0.10.2** | Security & Analyst Workspace | Host/Origin checks against DNS rebinding, atomic cache writes, per-sample watch outputs, rebuilt web UI |
+| **0.10.1** | Correctness & CLI UX | Rejected flag conflicts, "did you mean" suggestions, `--quiet`, web hardening |
 | **0.10.0** | Recursive Payload Resolution | **Flagship Epic, Tier 1 shipped:** static layer-peeling (base64/hex, gzip/zlib, single-byte-XOR, recursive carving) that re-scans every recovered stage with the full engine and surfaces a provenance-tagged **payload tree** (`--resolve-depth`). Pure data transformation — the sample is never executed. |
 | **0.9.0** | Detection Precision | **IOC confidence & categorization** (actionable vs build-artifact/source-path/namespace) + export hygiene, **multi-evidence correlation** + per-finding confidence/evidence-count, **named-family fingerprints** (RedLine/Lumma/StealC/AsyncRAT/…), **similarity matching** vs a reference store (`--similarity-db`), **CAPA-style capability rules** + **YARA-quality scoring**, **malware-config extraction**, **offline threat-intel enrichment** (`--intel-db`), **expected-behavior prediction** |
 | **0.8.0** | Code-Level Analysis | **Instruction-level disassembly pass** (x86/x64 PE+ELF via `golang.org/x/arch`) — API-hashing (ROR13) loops, PEB walks, GetPC/shellcode stubs, instruction-level anti-VM (VMware backdoor, hypervisor CPUID, Red Pill); **hash-database resolution of hash-obfuscated imports** (ROR13/DJB2/SDBM) feeding the import/behavior layer |
@@ -63,11 +67,11 @@ graph LR
 | **0.2.0** | IOC & Format | IOC triage/suppression, MSIX/AppX analysis, Magniber detection, interactive mode |
 | **0.1.0** | Core Engine | Full static engine, multi-format output, PE/ELF/Mach-O/APK/DEX parsers |
 
-### Current capability snapshot (v0.9.0)
+### Current capability snapshot (0.10.2 plus unreleased work)
 
 - **Formats:** PE (incl. header intelligence), ELF (incl. static/stripped posture), Mach-O,
   **Windows shortcut (.lnk)**, **scripts (.ps1/.bat/.vbs/.js/.wsf/.hta/.sh)**,
-  ZIP/JAR/APK/MSIX/AppX/Office-XML, DEX, PDF.
+  ZIP/JAR/APK/MSIX/AppX/Office-XML, DEX, PDF, **npm and Python packages** (.tgz, .tar.gz, .whl, .zip).
 - **Code-level:** x86/x64 entry-point disassembly — API-hashing (ROR13) loops, PEB walks,
   GetPC/shellcode stubs, instruction-level anti-VM; hash-database resolution of hash-obfuscated imports.
 - **Payload resolution:** recursive static layer-peeling (base64/hex, gzip/zlib, single-byte-XOR,
@@ -78,7 +82,8 @@ graph LR
   imports + disasm techniques + IOC categories), API attack chains, packer fingerprints,
   generic family classifier + **named-family fingerprints** (RedLine/Lumma/StealC/AsyncRAT/Quasar/
   Remcos/XWorm/njRAT/Vidar/Raccoon/FormBook), .NET reflective loading + downloader-dropper,
-  script defense-evasion/download-cradle, multi-layer deobfuscation, detection-artifact recognition.
+  script defense-evasion/download-cradle, multi-layer deobfuscation, detection-artifact recognition,
+  DDoS/IoT bots, router exploits, fileless loaders, shell droppers, install-time and import-time package behavior.
 - **Intelligence:** IOC extraction + **categorization/confidence** + triage + export hygiene,
   **malware-config extraction**, **similarity matching** vs a reference store, **offline TI
   enrichment** (`--intel-db`), **expected-behavior prediction**, DGA scoring, similarity hashes
@@ -91,8 +96,8 @@ graph LR
 > reflective .NET loader from "High suspicion" to "Likely malicious"; and in the 0.7.1/0.8.0 sweep
 > turned a malicious LNK (22→78, with recovered C2), an obfuscated Defender-disabling PowerShell
 > dropper (4→100), and a packed anti-VM DLL (68→84) into correct verdicts — all with zero benign-side
-> regression. The next focus is **detection precision** (IOC categorization, evidence-weighted
-> correlation, named-family fingerprinting); forward-looking candidates are catalogued in
+> regression. The next focus is **JavaScript and PowerShell detection with a legitimate-file baseline**, a
+> **repeatable detection benchmark**, and stable finding IDs; forward-looking candidates are catalogued in
 > [`Docs/research-gap-analysis-2026-06-07.md`](Docs/research-gap-analysis-2026-06-07.md).
 
 ---
@@ -115,7 +120,7 @@ Finish the research-backed static depth and reach a stable 1.0.
 
 - **More similarity / attribution hashing:** `telfhash` (ELF symbol-hash analog of imphash) and
   `TLSH` locality-sensitive hashing with a defined distance metric — pure-Go, strengthens clustering.
-- **Deeper format coverage:** Office macros (OLE/VBA extraction + deobfuscation), LNK, OneNote,
+- **Deeper format coverage:** Office macros (OLE/VBA extraction + deobfuscation), RAR/7z contents, OneNote,
   ISO/IMG/VHD/VHDX containers, email (EML/MSG), `.deb`/`.rpm`, and script unpacking
   (PowerShell / JS / VBS / HTA layered decode).
 - **Dynamic Context without detonation — Tiers 1 & 3** (see the [Flagship Epic](#flagship-epic--dynamic-context-without-detonation)):

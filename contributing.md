@@ -99,6 +99,9 @@ graph TB
         A6[".NET Detection?"] --> B6[dotnet.go]
         A7["False-Positive Fix?"] --> B7[falsepositive.go]
         C["New File Format?"] --> D[formats.go / apk.go]
+        A8["Linux / IoT / Implant?"] --> B8[native_threats.go]
+        A9["Shell Dropper?"] --> B9[shell_threats.go]
+        A10["npm / PyPI Package?"] --> B10[package_analysis.go]
         E["New IOC Type?"] --> F[ioc.go]
         G["New Output Format?"] --> H[report.go / new file]
         I["New Plugin?"] --> J[plugin.go]
@@ -122,6 +125,11 @@ graph TB
 | `dga.go` | DGA domain scorer | Tuning lexical features, entropy thresholds, n-gram tables |
 | `dotnet.go` | .NET managed-code detection | Adding .NET-specific behavioral detections, obfuscator fingerprints |
 | `falsepositive.go` | Detection-artifact false-positive guard | Tuning archetype thresholds, adding new tool/catalog markers |
+| `package_analysis.go` | npm and Python package analysis | Adding behavior patterns; all conditions of a pattern must hold in one file |
+| `native_threats.go` | Linux, IoT, macOS and implant detections | Adding bot, exploit or implant indicators |
+| `shell_threats.go` | Shell dropper detection | Adding signs of download-and-run scripts |
+| `pe_structure.go` | Signs of packing, misnamed PE sections | Tuning PE structure evidence |
+| `score_groups.go` | Evidence groups | Adding a finding that repeats evidence another finding already scores |
 | `plugin.go` | Plugin interface and registry | Adding built-in plugins |
 | `rules.go` | Rule pack engine | Adding new rule matching keys |
 | `ioc.go` | IOC extraction | Adding new IOC types (wallets, mutexes, pipes) |
@@ -130,6 +138,7 @@ graph TB
 | `main.go` | CLI flags and dispatch | Adding new flags |
 | `batch.go` | Parallel batch directory scan | Batch output, worker pool tuning |
 | `web.go` | `--web` HTTP server, scan jobs, API handlers | Adding endpoints or changing the web scan/job flow |
+| `web_worker.go`, `web_limits.go` | Worker process and limits for web scans | Changing timeouts, quotas or job retention |
 | `web_ui.go` | Embedded single-page web GUI (`webUIHTML` constant) | Changing the browser UI / result tabs |
 
 ### Data Flow
@@ -177,6 +186,10 @@ go vet ./...
 go test -race -count=1 ./...
 go build -o ../flatscan .
 ```
+
+CI also runs `golangci-lint`, `govulncheck`, cross-compilation, short fuzz runs (`go test -list '^Fuzz' ./...`) and the
+[browser tests](browser-tests/README.md). If a rule or detector changes, see [RULE_REGRESSION.md](RULE_REGRESSION.md) for the
+baselines to review.
 
 ### Smoke Tests
 
@@ -246,8 +259,8 @@ graph LR
 3. **Match existing categories** — check `signatures.go` for patterns
 4. **Add MITRE tactic/technique** only when evidence supports it
 5. **Add a practical recommendation** — what should the analyst do?
-6. **Avoid duplicates** — `AddFinding` auto-deduplicates by title+evidence
-7. **Add or update tests** when possible
+6. **Avoid duplicates** — `AddFinding` auto-deduplicates by title+evidence. If another finding already scores the same evidence, add both titles to one group in `score_groups.go`
+7. **Add or update tests**, including a benign case that must not match
 
 ### Example
 

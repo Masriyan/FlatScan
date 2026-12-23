@@ -72,13 +72,14 @@ graph TD
 
 | Threat | Mitigation |
 |--------|-----------|
+| **Input changes during a scan** | The file is copied once to a private read-only snapshot; hashes and parsers use that copy, and a file that changes while being copied is rejected |
 | **Malformed input crashes** | `recover()` in scan pipeline, graceful error reporting |
-| **Memory exhaustion** | `--max-analyze-bytes` cap (default 256MB), `--max-archive-files` (500), `--max-carves` (80) |
+| **Memory exhaustion** | 1 GiB input limit, `--max-analyze-bytes` cap (default 256MB), `--max-archive-files` (500), `--max-carves` (80) |
 | **Regex DoS** | String extraction limits (30K–250K by mode), min-string-length filter |
-| **Archive bombs** | Entry count limits, no recursive extraction to disk |
+| **Archive bombs** | Entry count and unpacked-size limits (npm and Python packages: 20,000 entries, 512 MB unpacked), no recursive extraction to disk |
 | **Path traversal** | Safe carving reports offsets only — no file extraction; web upload filenames sanitized to stay inside a per-job temp dir |
 | **Sensitive data leakage** | Reports contain extracted strings — treated as incident artifacts |
-| **Web upload abuse** | `--web` binds `127.0.0.1` only, caps uploads at 256 MB, isolates each job in a temp dir, and reaps it after 30 minutes (see [Web GUI Security](#web-gui-security)) |
+| **Web upload abuse** | `--web` binds `127.0.0.1` only, caps uploads at 256 MB, runs each scan in a separate worker process with a 5-minute limit, isolates each job in a temp dir, and reaps it after 30 minutes (see [Web GUI Security](#web-gui-security)) |
 
 ---
 
@@ -247,13 +248,15 @@ The `--web` mode (0.6.0+) runs a small local HTTP server. It is designed as a **
 |---------|----------|
 | **Loopback bind** | The server listens on `127.0.0.1:<port>` only — it is not reachable from other hosts by default. |
 | **No authentication** | There is no login. A warning is printed on every startup. Anyone able to reach the port can scan and download. |
+| **Host and Origin checks** | Requests must be addressed to a loopback name, and cross-origin POSTs are refused. This blocks DNS rebinding. |
 | **No CORS** | No `Access-Control-Allow-*` headers are emitted; browsers block cross-origin script access. |
-| **`nosniff`** | Every response sets `X-Content-Type-Options: nosniff`. |
-| **Per-job isolation** | Each upload and all its generated artifacts are written into a dedicated `os.MkdirTemp` directory. Nothing is written outside it (HTML/PDF and case-database writes are disabled in web mode). |
+| **Response headers** | Every response sets `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store` and a Content-Security-Policy that blocks external resources. Inline script is allowed because the UI is a single file. |
+| **Per-job isolation** | Each upload and all its generated artifacts are written into a dedicated `os.MkdirTemp` directory. Generated files stay inside it, and case-database writes are disabled in web mode. |
 | **Filename sanitization** | `safeFileName` strips path separators, `..` traversal, control characters, and quotes — preventing directory escape and `Content-Disposition` header injection. |
 | **Upload cap** | Uploads are limited to 256 MB via `http.MaxBytesReader`; multipart spill files are removed once the upload is copied out. |
-| **Automatic cleanup** | A background reaper deletes finished jobs and their temp directories ~30 minutes after completion. |
-| **Crash containment** | Each scan runs in its own goroutine with `recover()`; a panicking scan fails that one job, not the server. |
+| **Automatic cleanup** | A background reaper deletes finished jobs and their temp directories ~30 minutes after completion. At most 12 jobs are kept; the oldest finished job is removed first. |
+| **Work limits** | Two scans run at a time and four wait. Results are limited to 8 MB and artifacts to 64 MB per job. |
+| **Crash containment** | Each scan runs in its own worker process; a crash or timeout fails that one job, not the server. The worker is not an OS sandbox. |
 
 ### Operator guidance
 
@@ -271,7 +274,7 @@ The `--web` mode (0.6.0+) runs a small local HTTP server. It is designed as a **
 
 | Version | Network Activity |
 |---------|-----------------|
-| **Current (0.8.0)** | **No external network activity at runtime.** All analysis is local and static. The optional `--web` mode serves a UI over **loopback HTTP only** (`127.0.0.1`) and makes no outbound connections. The vendored `internal/x86asm` disassembler is pure Go and in-tree — it adds no runtime network or native-library behavior, and nothing is fetched at build time. |
+| **Current (0.10.2)** | **No external network activity at runtime.** All analysis is local and static. The optional `--web` mode serves a UI over **loopback HTTP only** (`127.0.0.1`) and makes no outbound connections. The vendored `internal/x86asm` disassembler is pure Go and in-tree — it adds no runtime network or native-library behavior, and nothing is fetched at build time. |
 | **Future** | Any enrichment features will be explicitly opt-in, clearly documented, safe for sensitive data, and easy to disable in offline environments. |
 
 ---
@@ -280,7 +283,7 @@ The `--web` mode (0.6.0+) runs a small local HTTP server. It is designed as a **
 
 ```mermaid
 graph LR
-    A["Current: stdlib + 1 pure-Go dep"] --> B{Adding New?}
+    A["Current: stdlib + 1 vendored package"] --> B{Adding New?}
     B -->|Must| C[Well-maintained library]
     B -->|Must| D[Pinned versions]
     B -->|Must| E[Documented rationale]

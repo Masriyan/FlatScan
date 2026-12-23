@@ -2,9 +2,7 @@
 
 > **Historical record — not current status.** This documents the 0.10.0 audit; its figures
 > (61 files, ~21,600 LOC) were accurate at that time. For current numbers see the verification
-> table in [README.md](README.md) and the Unreleased section of [changelog.md](changelog.md):
-> as of 2026-08-13 the tree is 94 source files, ~23.0k non-test LOC (plus the vendored `internal/x86asm` package), 189 tests, 50.6% coverage,
-> and 0 `golangci-lint` issues, verified on Fedora Linux 44 with Go 1.26.5.
+> table in [README.md](README.md) and the Unreleased section of [changelog.md](changelog.md).
 
 **Date:** 2026-08-10
 **Version audited:** 0.10.0

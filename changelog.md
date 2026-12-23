@@ -16,6 +16,8 @@ graph LR
     D -->|"Detection Depth<br/>CI/CD & Workflow"| E["v0.5.0<br/>Power Analyst"]
     E -->|"Local Web GUI"| F["v0.6.0<br/>Browser Analyst"]
     F -->|"PE Intelligence<br/>Network Heuristics"| G["v0.7.0<br/>Deep Static Analyst"]
+    G -->|"Code Analysis<br/>Precision"| H["v0.8.0 – v0.9.0<br/>Detection Precision"]
+    H -->|"Payload Resolution<br/>Hardening"| I["v0.10.x<br/>Analyst Workspace"]
     
     style A fill:#16213e,color:#fff
     style B fill:#0f3460,color:#fff
@@ -28,6 +30,8 @@ graph LR
 
 | Version | Focus | Key Features |
 |---------|-------|-------------|
+| **0.10.2** | Security & Analyst Workspace | Host/Origin checks against DNS rebinding, atomic cache writes, per-sample watch outputs, rebuilt web UI |
+| **0.10.1** | Correctness & CLI UX | Flag conflict checks, "did you mean" suggestions, `--quiet`, web hardening, worst-file batch exit code |
 | **0.10.0** | Recursive Payload Resolution | Static layer-peeling (Flagship Epic Tier 1): recovers buried payloads through base64/hex decoding, gzip/zlib decompression, single-byte-XOR unwrapping, and recursive carving, then re-scans each recovered stage with the full detection engine — surfacing a provenance-tagged **payload tree** (`payload_tree`) with per-stage score/verdict/family/IOCs. Pure data transformation, sample never executed (no detonation). Bounded work budgets; gated to standard/deep via `--resolve-depth` |
 | **0.9.0** | Detection Precision | IOC confidence & categorization (build-artifact/source-path/namespace vs actionable) with export hygiene, multi-evidence correlation engine + per-finding confidence/evidence-count, named-family fingerprints (RedLine/Lumma/StealC/AsyncRAT/…), similarity matching vs a reference store (`--similarity-db`), CAPA-style capability rules + YARA-quality scoring, malware-config extraction, offline threat-intel enrichment (`--intel-db`), expected-behavior prediction |
 | **0.8.0** | Code-Level Analysis | Instruction-level disassembly pass (x86/x64 PE+ELF via `golang.org/x/arch`) — API-hashing loops, PEB walks, GetPC/shellcode stubs, VMware-backdoor/CPUID/Red-Pill anti-VM; hash-database resolution of hash-obfuscated imports (ROR13/DJB2/SDBM) feeding the import/behavior layer |
@@ -43,6 +47,75 @@ graph LR
 ---
 
 ## Unreleased
+
+### Detection and evidence audit, 2026-12-23
+
+Full findings, measurements and migration notes: [Docs/audit-2026-12.md](Docs/audit-2026-12.md).
+**Scores and verdicts change in this pass.** Verdict thresholds do not. On
+970 malware and 518 legitimate PE files, AUC rose from 0.778 to 0.851. At the fixed threshold of 30,
+false positives fell from 38.8% to 14.3% and detection fell from 88% to 66%; re-baseline any pipeline
+that depends on a score. Office documents and most JavaScript malware remain largely undetected.
+
+**Changed (affects results)**
+
+- The false-positive guard no longer lowers an executable, script or archive to 20. Appending two
+  indicator phrases to a sample was enough to turn 100 into "likely security tool". Such files are now
+  held at 79 with a request for manual review. Text, HTML, PDF and FlatScan's own binary keep the cap of 20.
+- Findings that rest on the same evidence share one contribution to the score (`score_group`,
+  `score_superseded`).
+- API chains require the specific APIs of the technique instead of broad API families.
+- Ambiguous tokens (`pool.`, `amsi`, `-enc`, `cookies`, and others) were replaced or given a second condition.
+- `malware_config.c2` is filled only when other evidence supports it; other endpoints go to the new
+  `network_observables`.
+- Each input is copied once to a private read-only snapshot, so hashes and parsers see the same bytes. Files
+  over 1 GiB, and files that change while being read, are rejected. This replaces memory-mapped reads.
+- `--report-pack` writes a `manifest.json`, publishes the pack only when it is complete, and refuses an
+  existing directory.
+- Each web scan runs in a separate worker process with a 5-minute limit, and jobs, results and downloads
+  have quotas.
+- `--dir` exits `1` when a file could not be scanned and nothing else raised the code; a failed
+  `--batch-json` write is now an error.
+
+**Added**
+
+- "Packed or protected PE structure": independent signs of packing (encrypted content, writable and
+  executable sections, a writable entry point, few imports, packer markers) now add up. For PE files,
+  "Static configuration artifacts extracted" and "High IOC density" no longer add to the score, because
+  they were about as common in legitimate software.
+- Standard PE `imphash` (VirusTotal/YARA compatible). `import_hash` keeps its previous meaning.
+- Decoding of UTF-16LE base64 (`powershell -enc`), URL-safe base64, and strings hidden under a
+  single-byte XOR key. Decoded artifacts carry `offset` and `chain`.
+- Checksum validation for Bitcoin addresses, and `bc1` address extraction.
+- Warnings for rule-pack mistakes: broken expressions, duplicate IDs, unknown severities, rules without conditions.
+- Web GUI indicator explorer: classification, confidence, context, decode origin, search and filters.
+- Web GUI rule-pack switch (off by default) and a comparison of the same file with rule packs off and on.
+- npm and Python package analysis. `.tgz`, `.tar.gz`, wheels and zipped packages are opened, and code that
+  runs during installation, on import or from a `.pth` startup file is judged separately from the rest.
+- Linux, IoT and macOS detections: DDoS bots, router exploits, tiny static ELF stubs, fileless loaders,
+  processes disguised as kernel threads, shell droppers, and scripts hidden in octal escapes. On 595
+  MalwareBazaar samples that were not used to write the rules, ELF detection at score 55 rose from 28%
+  before the audit to 69%, and shell scripts at score 30 from 22% to 70%.
+- PE files whose section names were shuffled, for example code in `.pdata`, are reported.
+
+**Fixed**
+
+- Mutexes, named pipes and wallets were dropped during IOC triage.
+- Scripts reported the mirror image of every IP address and domain as an indicator.
+- Attacker URLs beginning with `http://crl` or `http://ocsp` were suppressed.
+- UTF-16 strings disappeared from files with many ASCII strings.
+- Bot tokens, campaign IDs and wallets were reported in lower case.
+- Generated YARA rules matched unrelated files and sometimes not their own sample; generated Sigma rules
+  matched binary strings against command lines.
+- STIX observables use deterministic identifiers.
+- The HTML report's copy button corrupted Windows paths.
+- Large text files scan about ten times faster (12 MB in quick mode: about 10 s to 1 s on the test machine).
+
+**Documentation**
+
+- All documents were checked against the code. The report pack guide moved to
+  [reports/vidar.exe.pack/README.md](reports/vidar.exe.pack/README.md).
+
+### Audit and hardening pass, 2026-08-13
 
 _Audit and hardening pass, 2026-08-13. Verified on Fedora Linux 44 (x86_64, kernel 7.1.7) with
 Go 1.26.5._

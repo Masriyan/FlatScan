@@ -9,7 +9,7 @@
 [![Go](https://img.shields.io/badge/Go-1.25+-00ADD8?style=flat&logo=go)](https://go.dev)
 [![Version](https://img.shields.io/badge/Version-0.10.2-e94560?style=flat)]()
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Tests](https://img.shields.io/badge/Tests-189%20passing-brightgreen)]()
+[![Tests](https://img.shields.io/badge/Tests-243%20passing-brightgreen)]()
 [![Rules](https://img.shields.io/badge/Rules-36-blue)]()
 [![Score](https://img.shields.io/badge/Quality-10%2F10-gold)]()
 
@@ -88,11 +88,8 @@ graph TB
     end
     
     subgraph "I/O Layer"
-        CFG --> MMP{File > 100MB?}
-        MMP -->|Yes| MMAP[Memory-Mapped I/O]
-        MMP -->|No| BUF[Buffered Read]
-        MMAP --> DATA[Raw Bytes + Hashes]
-        BUF --> DATA
+        CFG --> SNP[Private read-only snapshot<br/>max 1 GiB]
+        SNP --> DATA[Raw Bytes + Hashes]
     end
     
     subgraph "Analysis Pipeline"
@@ -104,12 +101,11 @@ graph TB
         DEC --> CRP[Corpus Build]
         CRP --> PAT[Pattern Matching]
         
-        PAT --> PG["Parallel Group"]
+        PAT --> FMT[Format + Package Analysis]
+        FMT --> PG["Parallel Group"]
         
         subgraph PG["⚡ Parallel Stages"]
-            FMT[Format Analysis]
             CRV[Safe Carving]
-            CRY[Crypto/Config]
             SIM[Similarity Hash]
         end
         
@@ -140,7 +136,7 @@ graph TB
 | **Zero external dependencies** | `go.mod` requires nothing and there is no `go.sum`. The Go standard library plus one vendored, unmodified package — `internal/x86asm`, a copy of `golang.org/x/arch/x86/x86asm` (BSD-3-Clause, disassembly engine) held in-tree so the build needs no download and no network. No cgo, no native libraries, no runtime dependencies |
 | **Static Only** | Never executes the sample — reads bytes and metadata |
 | **Thread-Safe** | `parallelRun()` with mutex-protected findings, race-detector verified. Analysis stages recover panics individually, so one malformed sample cannot abort a batch |
-| **Platform Portable** | Builds for Linux, macOS, Windows; mmap on Linux with transparent fallback |
+| **Platform Portable** | Builds for Linux, macOS and Windows with the same analysis path on each |
 | **Extensible** | Plugin interface + JSON manifests for custom detections without recompiling |
 
 ### Verification status
@@ -148,24 +144,40 @@ graph TB
 | Check | Result |
 |-------|--------|
 | `go build` / `go vet` / `gofmt -l` | Clean |
-| `go test ./...` | 189 tests (344 cases including subtests), all passing |
+| `go test ./...` | 243 test functions (479 passing cases including subtests; 2 optional corpus tests skip by default) |
 | `go test -race ./...` | Clean |
-| `go test -cover ./...` | 50.6% of statements |
-| `golangci-lint run` | 0 issues (errcheck, govet, staticcheck, gosec, errorlint, ineffassign, unused, bodyclose, nilerr, misspell, unconvert, wastedassign) |
-| `govulncheck ./...` | No vulnerabilities found |
+| `go test -cover ./...` | 66.6% of statements in the main package |
+| `golangci-lint run` | Runs in CI. Last local result: 0 issues on 2026-08-13; not re-run since, because the local build does not support Go 1.27 (errcheck, govet, staticcheck, gosec, errorlint, ineffassign, unused, bodyclose, nilerr, misspell, unconvert, wastedassign) |
+| `govulncheck ./...` | Runs in CI. Last local result: no vulnerabilities on 2026-08-13; not re-run since, for the same reason |
+| Browser tests (`browser-tests/`) | 2 of 2 pass |
+| Cross-compilation | Windows amd64, macOS arm64 and Linux arm64 build |
 
-**Test environment.** Verified on **Fedora Linux 44 (x86_64, kernel 7.1.7)** with **Go 1.26.5**. The
-`go.mod` floor is Go 1.25. CI additionally runs the same suite on `ubuntu-latest`.
-Linux is the only platform these results are measured on: macOS and Windows are
-supported targets and the code cross-compiles to them, but the numbers above are
-not independently reproduced there, and `mmap_linux.go` is Linux-only by
-construction (other platforms take the buffered-read fallback).
+**Test environment.** Verified on 2026-12-23 on **Fedora Linux 45 (x86_64, kernel 7.3.9)** with **Go 1.27.5**. The
+`go.mod` floor is Go 1.25. CI is configured to run the same suite on Ubuntu, macOS and Windows.
+The numbers above were measured on Linux only; check the latest Actions run for the
+result on the other platforms.
+
+**Detection quality.** Measured on 595 MalwareBazaar samples from one day (2026-11-18) that were not used to
+write the rules, and on separate sets of legitimate files:
+
+| Set | Malware at score ≥ 30 | Legitimate files at score ≥ 30 |
+|-----|----------------------|--------------------------------|
+| ELF | 93% of 331 | 1% of 260 |
+| PE | 64% of 83 | 14% of 518 |
+| Shell scripts | 70% of 23 | 4% of 292 |
+| JScript | 50% of 40 | not measured |
+| PowerShell | 71% of 17 | not measured |
+| PyPI packages (separate set) | 53% of 101 | 0% of 89 |
+| npm packages (separate set) | 17% of 96 | 1% of 132 |
+
+Older Office documents are detected in about 3% of cases. Method, earlier results and caveats are in
+[Docs/audit-2026-12.md](Docs/audit-2026-12.md) (in Indonesian).
 
 ---
 
 ## Analysis Pipeline
 
-The engine processes files through 18 stages with parallel execution for independent operations:
+The engine processes files through the stages below and runs independent operations in parallel:
 
 ```mermaid
 sequenceDiagram
@@ -177,7 +189,7 @@ sequenceDiagram
     participant Output as Output Renderers
     
     CLI->>IO: Config + File Path
-    IO->>IO: mmap or buffered read
+    IO->>IO: Copy to a private read-only snapshot
     IO->>IO: Compute MD5/SHA1/SHA256/SHA512
     IO->>Engine: Raw bytes + Hashes
     
@@ -189,23 +201,20 @@ sequenceDiagram
     Engine->>Engine: 6. Corpus build (shared, single alloc)
     Engine->>Engine: 7. Pattern matching
     
+    Engine->>Engine: 8. Format and package analysis
     Engine->>Parallel: Launch independent stages
     
-    par Format Analysis
-        Parallel->>Parallel: PE/ELF/Mach-O/APK/MSIX
-    and Safe Carving
+    par Safe Carving
         Parallel->>Parallel: Embedded artifacts
-    and Crypto/Config
-        Parallel->>Parallel: C2, tokens, mutex, wallets
     and Similarity
         Parallel->>Parallel: FlatHash, import hash, section hash
     end
     
     Parallel->>Engine: Merged results
-    Engine->>Engine: 8. Rules + Plugins
-    Engine->>Engine: 9. Family classification
+    Engine->>Engine: 9. Payload resolution + Crypto/Config
+    Engine->>Engine: 10. Rules, families, plugins, chains
     Engine->>Score: Findings
-    Score->>Score: Deduplicate + Score + Verdict
+    Score->>Score: Deduplicate + Group + Score + Verdict
     Score->>Output: Enriched ScanResult
     
     par Output Generation
@@ -217,7 +226,7 @@ sequenceDiagram
 
 | # | Stage | Description | Optimization |
 |---|-------|-------------|-------------|
-| 1 | **File Read** | Reads file and computes 4 hash algorithms simultaneously | mmap for files >100MB |
+| 1 | **File Read** | Copies the input (up to 1 GiB) to a private read-only snapshot and computes 4 hashes in the same pass, so hashes and parsers see the same bytes | Single pass |
 | 2 | **Type Detection** | Magic bytes + extension mapping for 25+ file types | — |
 | 3 | **Entropy** | Full-file Shannon entropy + sliding-window high-entropy regions | Incremental histogram O(step) |
 | 4 | **String Extraction** | ASCII + UTF-16LE string extraction with mode-based limits | Zero-alloc byte-slice indexing |
@@ -225,18 +234,19 @@ sequenceDiagram
 | 6 | **Decoder Pass** | Base64, hex, URL-percent with configurable nesting depth | — |
 | 7 | **Corpus Build** | Shared lowercase corpus for all pattern-matching stages | Single alloc, 5x reuse |
 | 8 | **Pattern Matching** | Behavioral signatures, import chains, capability detection | Corpus string search |
-| 9 | **Format Analysis** | PE/ELF/Mach-O/APK/MSIX/ZIP/DEX structural parsing | ⚡ Parallel |
+| 9 | **Format Analysis** | PE/ELF/Mach-O/APK/MSIX/ZIP/DEX structural parsing; npm and Python package analysis | Shared work budget |
 | 10 | **Safe Carving** | Embedded PE/ELF/DEX/ZIP/PDF/gzip/7z/RAR detection | ⚡ Parallel |
-| 11 | **Crypto/Config** | C2 endpoints, webhook tokens, mutex, wallet strings, XOR keys | ⚡ Parallel |
+| 11 | **Crypto/Config** | C2 endpoints, webhook tokens, mutex, wallet strings, XOR keys | — |
 | 12 | **Similarity** | FlatHash, byte-histogram, string-set, import, section hashes | ⚡ Parallel |
 | 13 | **API Chain Detection** | Behavioral attack chains from API family combinations | 7 built-in chains |
-| 14 | **Packer Fingerprinting** | Section-name + overlay marker detection for 8 packers | PE-only |
-| 15 | **Rules Engine** | JSON rule packs + `.rule` declarative detections | Corpus-aware |
-| 16 | **Plugin Engine** | Built-in + JSON manifest plugins | Registry pattern |
-| 17 | **Family Classifier** | Ransomware, stealer, loader, RAT, riskware, cryptominer, wiper | — |
-| 18 | **IOC Triage** | PKI/schema/OID/loopback suppression | Audit trail |
-| 19 | **Risk Scoring** | Severity-weighted score with dedup + verdict + per-category breakdown | — |
-| 20 | **Profile Enrichment** | MITRE TTPs, business impact, capabilities, recommendations | — |
+| 14 | **Native Threats** | DDoS bots, router exploits, fileless loaders, tiny ELF stubs, kernel-thread disguises, implants | ELF, Mach-O, PE |
+| 15 | **Packing and Structure** | Section-name and overlay markers for 7 packers; combined signs of packing; misnamed sections | PE-only |
+| 16 | **Rules Engine** | JSON rule packs + `.rule` declarative detections | Corpus-aware |
+| 17 | **Plugin Engine** | Built-in + JSON manifest plugins | Registry pattern |
+| 18 | **Family Classifier** | Ransomware, stealer, loader, RAT, riskware, cryptominer, wiper | — |
+| 19 | **IOC Triage** | PKI/schema/OID/loopback suppression | Audit trail |
+| 20 | **Risk Scoring** | Severity-weighted score with dedup, evidence groups, verdict and per-category breakdown | — |
+| 21 | **Profile Enrichment** | MITRE TTPs, business impact, capabilities, recommendations | — |
 
 ---
 
@@ -264,12 +274,14 @@ sequenceDiagram
 
 ### Format Parsers
 
-- **PE**: imports, sections, timestamp, subsystem, certificate table, overlay, import hash, .NET detection, **exploit-mitigation posture (ASLR/DEP/CFG/HEVA), Rich-header hash, TLS callbacks, Authenticode signer, entry-point sanity** (0.7.0)
+- **PE**: imports, sections, timestamp, subsystem, certificate table, overlay, import hash, standard imphash, .NET detection, **exploit-mitigation posture (ASLR/DEP/CFG/HEVA), Rich-header hash, TLS callbacks, Authenticode signer, entry-point sanity** (0.7.0)
 - **ELF**: class, machine, type, imports, sections, **static+stripped posture, legacy/IoT architecture profile, high-entropy code packing** (0.7.1)
 - **Mach-O**: CPU, type, imports, sections
+- **npm and Python packages (.tgz, .tar.gz, .whl, .zip)**: finds code that runs during installation, on import or from `.pth` startup files, and reports data theft, reverse shells, decoded payloads and dependency-confusion versions
+- **Linux/IoT malware**: DDoS bots, router exploits, fileless loaders, tiny ELF stubs and multi-architecture shell droppers
 - **Windows shortcut (.lnk)**: ShellLinkHeader + StringData parsing, LOLBin target detection, embedded command-line extraction & deobfuscation, reversed-URL C2 recovery (0.7.1)
 - **Scripts (.ps1/.psm1/.bat/.cmd/.vbs/.js/.wsf/.hta/.sh)**: PowerShell/script behavioral engine — Defender/AMSI tampering, download-and-execute cradles, multi-layer deobfuscation, persistence (0.7.1)
-- **ZIP/APK/JAR/MSIX/AppX/Office XML**: entry inspection without disk extraction
+- **ZIP/APK/JAR/MSIX/AppX/Office XML**: entry inspection without extracting entries to disk (VBA macros are not parsed)
 - **MSIX/AppX**: manifest parsing, publisher, capabilities, undeclared payloads, Magniber detection
 - **Android APK/DEX**: manifest, permissions, exported components, DEX string/API scanning
 - **Code-level disassembly (x86/x64 PE+ELF)**: entry-point instruction analysis — API-hashing loops (ROR13), PEB walks, GetPC/shellcode stubs, instruction-level anti-VM (VMware backdoor, hypervisor CPUID, Red Pill), and hash-database resolution of hash-obfuscated imports (0.8.0)
@@ -336,7 +348,7 @@ mindmap
 - **YARA**: auto-generated hunting rule with structural guards
 - **Sigma**: SIEM/EDR hunting rule with ATT&CK tags
 - **STIX 2.1**: threat intelligence bundle (File SCO, Malware SDO, Indicators, Relationships)
-- **Report Pack**: all of the above in a single directory
+- **Report Pack**: all of the above in a single new directory, with a `manifest.json`
 
 ### Operational Modes
 
@@ -511,9 +523,12 @@ sequenceDiagram
     S-->>B: stream artifact (json/txt/iocs/yar/yml/stix/html/pdf/pack)
 ```
 
-**Workflow:** drag a file onto the drop zone (or click to browse) → pick a scan mode (quick / standard / deep) → toggle options (`--carve`, `--yara`, `--sigma`, `--stix`, `--report-pack`) → **Run Scan**. The page polls the job and renders the result across **nine tabs**: overview, findings, IOC, functions, PE details, artifacts, profile, log, and outputs. Every generated format can be downloaded directly from the **outputs** tab, including the full report pack as a `.zip`. The last 10 scans are kept in an in-session history for quick reload.
+**Workflow:** drag a file onto the drop zone (or click to browse) → pick a scan mode (quick / standard / deep) → toggle options (`--carve`, `--yara`, `--sigma`, `--stix`, `--report-pack`) → **Run Scan**. The page polls the job and renders the result across **seven tabs**: evidence, indicators, config, payloads, behaviour, structure, and report. Every generated format can be downloaded directly from the **report** tab, including the full report pack as a `.zip`. The last 12 scans are kept in an in-session history for quick reload.
 
 ### Screenshots
+
+> These screenshots come from an earlier release with nine tabs. The current interface has seven tabs and an
+> indicator explorer, so its layout differs.
 
 The web GUI analyzing a Windows banker trojan sample (`banker.exe` — verdict **SUSPICIOUS, 34/100**). The screenshots below show a different, lower-scoring sample than the [published report pack](#sample-report), which is a `Likely malicious` PE:
 
@@ -537,19 +552,23 @@ The web GUI analyzing a Windows banker trojan sample (`banker.exe` — verdict *
 | `/` | GET | Serves the embedded single-page UI |
 | `/api/scan` | POST | `multipart/form-data` upload; returns `202 { "job_id": ... }` |
 | `/api/result/{id}` | GET | Poll job status; returns the full `ScanResult` + `available_downloads` when done |
-| `/api/download/{id}/{format}` | GET | Streams one artifact (`json`, `txt`, `iocs`, `yar`, `yml`, `stix`, `pack`) |
+| `/api/compare/{id}` | GET | Compares two scans of the same file with rule packs off and on |
+| `/api/download/{id}/{format}` | GET | Streams one artifact (`json`, `txt`, `html`, `pdf`, `iocs`, `yar`, `yml`, `stix`, `pack`) |
 
-> 🔒 **Security:** the server binds to `127.0.0.1` only and has **no authentication** — it is a single-user local tool. Each upload is isolated in its own temp directory (reaped after 30 minutes), filenames are sanitized, and uploads are capped at 256 MB. Do not expose the port to untrusted networks. See [security.md](security.md#web-gui-security). As of v0.7.0, the web GUI also serves HTML and PDF report downloads.
+> 🔒 **Security:** the server binds to `127.0.0.1` only and has **no authentication** — it is a single-user local tool. Each upload is isolated in its own temp directory (removed after 30 minutes, or earlier when more than 12 jobs are kept) and scanned in a separate worker process with a 5-minute limit. Filenames are sanitized, and uploads are capped at 256 MB. Do not expose the port to untrusted networks. See [security.md](security.md#web-gui-security).
 
 ---
 
 ## Sample Report
 
 A complete **report pack** produced by a single `deep` scan is published in this repository under
-[`reports/vidar.exe.pack/`](reports/vidar.exe.pack) — see [`reports/README.md`](reports/README.md) for a
+[`reports/vidar.exe.pack/`](reports/vidar.exe.pack) — see its [README](reports/vidar.exe.pack/README.md) for a
 guided walkthrough of every file. The sample is a Windows PE named `vidar.exe`
 (SHA-256 `a758ff0a…8bafc`), scanned with **FlatScan 0.10.2** through the web GUI with `--carve` and
 `--debug` enabled.
+
+> The pack was made with the 0.10.2 release in August 2026. Detection and scoring have changed since
+> (see [changelog.md](changelog.md)), so a current build gives different scores and findings for the same file.
 
 **At a glance:**
 
@@ -571,7 +590,7 @@ guided walkthrough of every file. The sample is a Windows PE named `vidar.exe`
 ### What the pack contains
 
 `--report-pack <dir>` writes all ten artifacts below in one command. Every file is named
-`<sample>_<sha256[:8]>.<kind>`, so packs from different samples never collide in the same directory.
+`<sample>_<sha256[:8]>.<kind>`. Current builds also write a `manifest.json` and refuse to write into an existing directory.
 
 | File | Format | Audience |
 | --- | --- | --- |
@@ -586,10 +605,10 @@ guided walkthrough of every file. The sample is a Windows PE named `vidar.exe`
 | [`vidar_a758ff0a.sigma.yml`](reports/vidar.exe.pack/vidar_a758ff0a.sigma.yml) | Sigma | SIEM / EDR detection |
 | [`vidar_a758ff0a.stix.json`](reports/vidar.exe.pack/vidar_a758ff0a.stix.json) | STIX 2.1 | MISP / OpenCTI / TAXII sharing |
 
-Reproduce it with:
+Produce the same set of files with (the destination directory must not exist yet):
 
 ```bash
-./flatscan -m deep -f vidar.exe --report-pack reports/vidar.exe.pack --carve --debug
+./flatscan -m deep -f vidar.exe --report-pack reports/my-vidar.pack --carve --debug
 ```
 
 <details>
@@ -845,7 +864,8 @@ graph TD
     D --> E
     E -->|Yes| F[Skip]
     E -->|No| G[Add to Findings]
-    G --> H[Sum All Scores]
+    G --> G2[Keep only the highest score<br/>in each evidence group]
+    G2 --> H[Sum Scores]
     H --> I{Score > 100?}
     I -->|Yes| J[Cap at 100]
     I -->|No| K[Use Raw Sum]
@@ -865,7 +885,9 @@ Score breakdown: [Chain:166 Cryptominer:26 Wiper:26 Packing:18 Behavior:12 Persi
 ```
 
 Available in `ScanResult.score_breakdown` (JSON) for programmatic use. Category totals are raw
-per-category sums; the final risk score is capped at 100.
+per-category sums; the final risk score is capped at 100. Findings that rest on the same evidence count once:
+the strongest carries the points and the others are marked `score_superseded`. Files recognized as rule
+packs, reports or analysis tools are capped at 20, or at 79 with a request for manual review when they can run.
 
 ### Exit Codes
 
@@ -874,7 +896,7 @@ per-category sums; the final risk score is capped at 100.
 | `0` | Score < 30 | Clean / no strong indicators |
 | `10` | Score ≥ 30 | Suspicious / CI threshold exceeded |
 | `20` | Score ≥ 80 | Likely malicious |
-| `1` | Scan error | File not found, parse failure |
+| `1` | Scan error | File not found, parse failure, or a file in a batch that could not be scanned |
 | `2` | Usage error | Bad flags |
 
 ### CI/CD Gate Example
@@ -955,8 +977,8 @@ graph LR
         C[Incremental Entropy] -->|O per step| D[vs O per window]
         E[Zero-Alloc Strings] -->|slice index| F[No heap allocs]
         G[XOR Buffer Reuse] -->|1 buffer| H[256 key probes]
-        I[Parallel Pipeline] -->|goroutines| J[4 concurrent stages]
-        K[Memory-Mapped I/O] -->|syscall.Mmap| L[Zero-copy >100MB]
+        I[Parallel Pipeline] -->|goroutines| J[Carving + similarity]
+        K[Literal prefilter] -->|before regex| L[Package analysis]
     end
 ```
 
@@ -966,8 +988,7 @@ graph LR
 | **Entropy Window** | O(window) per step | O(step) incremental | **2x faster entropy** |
 | **String Extraction** | Per-string heap alloc | Direct slice indexing | **Zero allocations** |
 | **XOR Scan** | New buffer per key | Single reused buffer | **256x fewer allocs** |
-| **Pipeline** | Sequential stages | 4 parallel goroutines | **~40% faster on multi-core** |
-| **Large File I/O** | Buffered read+copy | mmap zero-copy | **Near-instant for >100MB** |
+| **Pipeline** | Sequential stages | Carving and similarity hashing run in parallel; batch mode scans files in parallel | Uses available cores |
 
 ---
 
@@ -1010,6 +1031,11 @@ graph TB
         correlation.go
         capability.go
         intel.go
+        native_threats.go
+        shell_threats.go
+        pe_structure.go
+        xor_strings.go
+        score_groups.go
     end
     
     subgraph "Format Parsers"
@@ -1022,6 +1048,8 @@ graph TB
         lnk.go
         script.go
         pdf_document.go
+        package_analysis.go
+        format_budget.go
     end
     
     subgraph "Output Renderers"
@@ -1041,7 +1069,7 @@ graph TB
         cache.go
         batch.go
         watch.go
-        mmap_linux.go
+        scan_snapshot.go
         color.go
         external_tools.go
         expert.go
@@ -1051,6 +1079,8 @@ graph TB
     subgraph "Web Interface"
         web.go
         web_ui.go
+        web_worker.go
+        web_limits.go
     end
     
     main.go --> scanner.go
@@ -1063,7 +1093,7 @@ graph TB
     scanner.go --> formats.go
     scanner.go --> parallel.go
     scanner.go --> plugin.go
-    scanner.go --> mmap_linux.go
+    scanner.go --> scan_snapshot.go
     
     style main.go fill:#e94560,color:#fff
     style scanner.go fill:#0f3460,color:#fff
@@ -1076,14 +1106,9 @@ graph TB
 
 | Category | Files | Lines of Code |
 |----------|-------|---------------|
-| **Core Engine** | 4 | ~1,300 |
-| **Analysis Modules** | 11 | ~3,600 |
-| **Format Parsers** | 5 | ~2,500 |
-| **Output Renderers** | 7 | ~3,200 |
-| **Architecture** | 11 | ~2,100 |
-| **Web Interface** | 2 | ~1,380 |
-| **Tests** | 3 | ~700 |
-| **Total** | **47** | **~15,400** |
+| **FlatScan source** | 79 | ~26,400 |
+| **Tests** | 42 | ~7,500 |
+| **Vendored disassembler** (`internal/x86asm`) | 8 | ~23,000 |
 
 ---
 
@@ -1103,6 +1128,10 @@ FlatScan performs **static analysis only**. It does not execute samples. That re
 ## Limitations
 
 - Static analysis can miss environment-gated, packed, staged, encrypted, or dynamically generated behavior
+- Fully encrypted PE files, JScript, npm packages without an install hook, and Office documents are often missed; see [Verification status](#verification-status)
+- RAR, 7z, bzip2 and xz archives are identified but not opened. Of the gzip files, only tar archives that contain an npm or Python package are inspected
+- Office macros (OLE/VBA) are not parsed
+- Inputs larger than 1 GiB are rejected
 - Hashes cannot be decoded or reversed — FlatScan can classify hash-looking values as IOCs, but cannot recover original data
 - Generated YARA and Sigma rules are starting points for hunting — review before deployment
 - Safe carving reports offsets and hashes; it does not extract payloads to disk
@@ -1123,9 +1152,12 @@ FlatScan performs **static analysis only**. It does not execute samples. That re
 | [USECASE.md](USECASE.md) | Use cases, deployment scenarios, and recommended workflows |
 | [contributing.md](contributing.md) | Code style, testing, adding detections, PR guidelines |
 | [security.md](security.md) | Security policy, safe handling, output safety, dependency policy |
-| [reports/README.md](reports/README.md) | Walkthrough of the published reference report pack — every output format, and how to read it critically |
+| [reports/vidar.exe.pack/README.md](reports/vidar.exe.pack/README.md) | Walkthrough of the published reference report pack — every output format, and how to read it critically |
 | [changelog.md](changelog.md) | Version history with all changes |
-| [roadmap.md](roadmap.md) | What's shipped (0.1.0–0.10.2) and the 5-year direction |
+| [roadmap.md](roadmap.md) | What's shipped (0.1.0–0.10.2, plus unreleased work) and the 5-year direction |
+| [Docs/audit-2026-12.md](Docs/audit-2026-12.md) | December 2026 audit: findings, changes, detection measurements and limits (in Indonesian) |
+| [RULE_REGRESSION.md](RULE_REGRESSION.md) | How the rule and scoring regression tests work |
+| [browser-tests/README.md](browser-tests/README.md) | Browser tests for the web GUI |
 | [flatscan_qa_report.md](flatscan_qa_report.md) | Full QA / hardening audit (0.10.0, historical record) |
 | [QC_REPORT.md](QC_REPORT.md) | Cumulative quality-assurance audit log per release |
 

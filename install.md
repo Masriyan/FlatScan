@@ -22,7 +22,7 @@ This guide covers building, verifying, cross-compiling, and setting up a safe an
 
 | Requirement | Version | Required? |
 |------------|---------|-----------|
-| **Go** | 1.25+ | ✅ Yes (the module's Go directive is `go 1.25.0`). Tested on Go 1.26.5 |
+| **Go** | 1.25+ | ✅ Yes (the module's Go directive is `go 1.25.0`). Tested on Go 1.27.5 |
 | **OS** | Linux, macOS, or Windows | ✅ Yes — see the tested-platform note below |
 | **Network** | none | ❌ No — `go.mod` requires nothing and there is no `go.sum`, so the build works offline and air-gapped (`GOPROXY=off go build`) |
 | **Terminal** | Any shell | ✅ Yes |
@@ -34,7 +34,7 @@ This guide covers building, verifying, cross-compiling, and setting up a safe an
 | `yara` | any | Optional — validate generated `.yar` |
 | `sigmac` | any | Optional — validate generated `.sigma.yml` |
 
-> **FlatScan is built almost entirely on the Go standard library and stays cgo-free.** As of v0.8.0 it has a single third-party module — `golang.org/x/arch` (the pure-Go disassembly engine used by the code-level analysis pass). `go build` fetches it automatically on a connected host; for **offline / air-gapped** builds, run `go mod vendor` once on a connected machine and commit the `vendor/` directory. No cgo and no native libraries are required.
+> **FlatScan builds offline with an installed Go toolchain.** The pure-Go disassembler from `golang.org/x/arch` is checked into `source go/internal/x86asm`; `go build` does not download it and does not require cgo or native libraries.
 
 ---
 
@@ -53,7 +53,7 @@ go build -o ../flatscan .
 ### Build With Version Tag
 
 ```bash
-go build -ldflags "-X main.version=0.9.0" -o ../flatscan .
+go build -ldflags "-X main.version=0.10.2" -o ../flatscan .
 ```
 
 ### Restricted Build Cache
@@ -104,7 +104,7 @@ PASS
 ok      flatscan        0.007s
 ```
 
-Expected result: all **23 tests** pass.
+Expected result: all tests pass. Two optional corpus tests are skipped unless you configure them.
 
 ### Run Race Detector
 
@@ -152,7 +152,7 @@ All commands below run from inside `source go/` (the binary lands at the repo ro
 | Help | `./flatscan --help` | Usage text incl. `WEB` section |
 | Web GUI | `./flatscan --web` | Prints listening URL; serves UI on `127.0.0.1:5000` |
 
-> **Note:** The full suite (**189 test functions**, 344 cases including subtests, across the `*_test.go` files — covering the precision modules: IOC categorization, correlation, family fingerprints, similarity matching, capability rules, config/intel/behavior, plus the false-positive-guard corpus regression) passes and the race detector is clean. The pre-existing data race in `parallelRun` (tracked in 0.6.0) and the `TestRenderHTMLReport` drift were both fixed in 0.7.0. See [QC_REPORT.md](QC_REPORT.md) for the full audit history.
+> **Note:** The full suite (**243 test functions**, 479 passing cases including subtests, across 42 `*_test.go` files — covering IOC categorization, correlation, family fingerprints, similarity matching, capability rules, package analysis, Linux and shell detections, scoring groups, web limits, and the false-positive regression corpora) passes and the race detector is clean. The pre-existing data race in `parallelRun` (tracked in 0.6.0) and the `TestRenderHTMLReport` drift were both fixed in 0.7.0. See [QC_REPORT.md](QC_REPORT.md) for the full audit history.
 
 ---
 
@@ -183,11 +183,10 @@ GOOS=darwin GOARCH=amd64 go build -o ../flatscan-darwin-amd64 .
 |---------|-------|-------|---------|
 | Core scanning | ✅ | ✅ | ✅ |
 | Colorized output | ✅ | ✅ | ✅ (ANSI terminals) |
-| Memory-mapped I/O | ✅ (syscall.Mmap) | ❌ (fallback to read) | ❌ (fallback to read) |
 | Watch mode | ✅ | ✅ | ✅ |
 | External tools | ✅ | ✅ | Partial |
 
-> **Note:** Memory-mapped I/O is Linux-only via `syscall.Mmap`. On other platforms, FlatScan transparently falls back to buffered read with identical analysis results.
+> **Note:** On every platform FlatScan first copies the input to a private read-only snapshot in the temporary directory, then hashes and parses that copy. Allow free temporary space equal to the file size, up to the 1 GiB input limit.
 
 ### Tested platforms
 
@@ -195,14 +194,12 @@ Being precise about what is *measured* versus what is *supported*:
 
 | Platform | Status |
 |----------|--------|
-| **Fedora Linux 44** (x86_64, kernel 7.1.7, Go 1.26.5) | **Fully verified** — build, `go vet`, `gofmt`, full test suite, race detector, `golangci-lint` (0 issues) and `govulncheck` all pass here |
-| **Ubuntu** (`ubuntu-latest`, x86_64) | Verified in CI on every push and pull request |
-| macOS (amd64/arm64) | Supported target; cross-compiles cleanly. Not independently test-verified — the buffered-read fallback replaces mmap |
-| Windows (amd64) | Supported target; cross-compiles cleanly. Not independently test-verified — buffered-read fallback, and `--external-tools` support is partial |
+| **Fedora Linux 45** (x86_64, kernel 7.3.9, Go 1.27.5) | Verified 2026-12-23: build, `go vet`, `gofmt`, full test suite, race detector and browser tests pass. `golangci-lint` and `govulncheck` run in CI and were last clean locally on 2026-08-13 |
+| **Ubuntu** (`ubuntu-latest`) | Build and test matrix entry |
+| **macOS** (`macos-latest`) | Build and test matrix entry |
+| **Windows** (`windows-latest`) | Build and test matrix entry; has partial `--external-tools` support |
 
-If you run the suite on macOS or Windows, results are welcome — the platform matrix
-above describes intended behaviour, and only the first two rows are backed by an
-executed test run.
+The hosted matrix describes configured CI jobs. Check the latest Actions run for the actual result on each platform. The Fedora row documents a local verification run.
 
 ### Install Globally (Optional)
 
@@ -246,6 +243,11 @@ graph TD
         dotnet.go
         falsepositive.go
         apk.go
+        package_analysis.go
+        native_threats.go
+        shell_threats.go
+        pe_structure.go
+        score_groups.go
     end
     
     subgraph "Architecture"
@@ -254,7 +256,7 @@ graph TD
         parallel.go
         cache.go
         logger.go
-        mmap_linux.go
+        scan_snapshot.go
     end
     
     subgraph "Output"
@@ -270,6 +272,7 @@ graph TD
         interactive.go
         batch.go
         watch.go
+        web.go
     end
 ```
 
@@ -289,8 +292,8 @@ graph TD
 │   ├── plugin.go               # Plugin interface and registry
 │   ├── cache.go                # SHA256-based scan result cache
 │   ├── logger.go               # Structured leveled logging
-│   ├── mmap_linux.go           # Memory-mapped I/O (Linux)
-│   ├── mmap_other.go           # Fallback for non-Linux
+│   ├── scan_snapshot.go        # Private read-only copy of the input, hashed once
+│   ├── format_budget.go        # Shared work limits for format parsers
 │   ├── color.go                # ANSI terminal colorization
 │   ├── progress.go             # Progress bar renderer
 │   ├── splash.go               # Startup banner
@@ -308,6 +311,13 @@ graph TD
 │   ├── dotnet.go               # .NET managed-code detection
 │   ├── falsepositive.go        # Detection-artifact false-positive guard
 │   ├── apk.go                  # Android APK/DEX analysis
+│   ├── package_analysis.go     # npm and Python package analysis
+│   ├── native_threats.go       # Linux, IoT and implant detections
+│   ├── shell_threats.go        # Shell dropper detection
+│   ├── pe_structure.go         # Signs of packing, misnamed PE sections
+│   ├── imphash.go              # Standard PE imphash
+│   ├── xor_strings.go          # Strings hidden under a single-byte XOR key
+│   ├── score_groups.go         # Findings that share one score contribution
 │   ├── carve.go                # Safe embedded file carving
 │   ├── config_extract.go       # Crypto/config artifact extraction
 │   ├── family.go               # Malware family classifier
@@ -326,22 +336,28 @@ graph TD
 │   │
 │   ├── web.go                  # --web HTTP server, scan jobs, API handlers
 │   ├── web_ui.go               # Embedded single-page web GUI (HTML+CSS+JS)
+│   ├── web_worker.go           # Separate worker process per web scan
+│   ├── web_limits.go           # Job, response and download limits
 │   │
-│   ├── scanner_test.go         # Test suite
-│   ├── pe_intel_test.go        # PE intelligence unit tests
-│   └── dga_test.go             # DGA scorer unit tests
+│   ├── *_test.go               # Test suite (42 files)
+│   └── internal/x86asm/        # Vendored disassembler
 │
 ├── flatscan                    # built binary (gitignored; emit here via -o ../flatscan)
 ├── plugins/                    # Example plugin packs
 │   └── android-risk.rule
 ├── rules/                      # Example rule packs
+│   ├── credential-theft.rule
+│   ├── network-c2.rule
+│   ├── persistence-evasion.rule
+│   ├── reconnaissance.rule
 │   └── starter.rule
 ├── reports/                    # Report output dir (gitignored) + published reference pack
-│   ├── README.md               # Walkthrough of the reference pack
-│   └── vidar.exe.pack/         # One full deep-scan pack: all 10 output formats
-├── Docs/                       # Research / analysis notes
+│   └── vidar.exe.pack/         # One full deep-scan pack: 10 output formats + README
+├── browser-tests/              # Playwright tests for the web GUI
+├── wiki/                       # Documentation set
+├── Docs/                       # Audit report, research notes, slides
 ├── Images/                     # Banner / screenshots
-├── tools/                      # Optional external tools (jadx, sigmac)
+├── tools/                      # Optional external tools (jadx, sigmac); not in the repository
 │
 ├── README.md
 ├── install.md
@@ -349,7 +365,11 @@ graph TD
 ├── contributing.md
 ├── security.md
 ├── roadmap.md
+├── USECASE.md
+├── AGENTS.md                   # Instructions for coding agents
+├── RULE_REGRESSION.md          # Rule and scoring regression tests
 ├── QC_REPORT.md
+├── flatscan_qa_report.md
 └── changelog.md
 ```
 
@@ -391,6 +411,7 @@ FlatScan does not execute the target file, but sample handling still requires ca
 | `go: cannot find main module` | Ensure you're in the FlatScan directory |
 | Build cache errors | Use `GOCACHE=/tmp/flatscan-go-build` |
 | `permission denied` | Check file permissions on the binary |
-| mmap errors on non-Linux | Normal — falls back to buffered read |
+| `input exceeds ... scan limit` | Files larger than 1 GiB are rejected |
+| No space left while scanning | The input is copied to the temporary directory first; set `TMPDIR` to a larger disk |
 | `--watch` without `--dir` | Watch mode requires `--dir` flag |
 | Color codes in pipe output | Use `--no-color` when piping output |

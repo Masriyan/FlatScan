@@ -56,7 +56,8 @@ FlatScan sums weighted findings into a 0–100 risk score and assigns a verdict 
 
 A detection/analysis-artifact guard caps the score for files that merely *contain* indicators as
 data (AV signature sets, rule packs, threat reports, the scanner's own binary), annotating the
-verdict as a security-tool/signature artifact rather than a live specimen.
+verdict as a security-tool/signature artifact rather than a live specimen. The cap is 20 for text, HTML
+and PDF files. Files that can run are held at 79 and need a manual review.
 
 **CI/CD exit codes** (`--ci`): `0` clean · `10` suspicious · `20` malicious · `1` error.
 
@@ -139,9 +140,14 @@ flatscan -f stage1.ps1 -m deep --decode-depth 4 --resolve-depth 4 --html report.
 **Problem:** prevent a poisoned dependency, installer, or build artifact from shipping.
 
 **Why FlatScan fits:** `--ci` suppresses UI and returns semantic exit codes you can branch on
-in a pipeline.
+in a pipeline. npm and Python packages are opened, and code that runs during installation, on import or
+from a `.pth` startup file is judged separately. This finds about half of recent malicious PyPI packages
+but only about one in six npm packages, so use it next to other checks, not instead of them.
 
 ```bash
+# Check a dependency before it enters the build
+flatscan -f ./some-package-1.2.3.tgz -m standard --ci --ci-threshold 30
+
 # Fail the build if any artifact scores at/above the malicious-ish threshold
 flatscan -f ./dist/installer.exe --ci --ci-threshold 55
 # exit 0 = clean, 10 = suspicious, 20 = malicious  → gate the pipeline accordingly
@@ -213,14 +219,15 @@ flatscan --interactive
 
 | Family | What FlatScan does |
 |---|---|
-| **PE (EXE/DLL/SYS)** | imports, sections, overlay, import hash, **DllCharacteristics/exploit-mitigation posture, Rich-header hash, TLS callbacks, Authenticode signer, entry-point sanity**, .NET detection |
+| **PE (EXE/DLL/SYS)** | imports, sections, overlay, import hash, standard imphash, **DllCharacteristics/exploit-mitigation posture, Rich-header hash, TLS callbacks, Authenticode signer, entry-point sanity**, .NET detection |
 | **Code-level (x86/x64 PE+ELF)** | entry-point disassembly: **API-hashing (ROR13) loops, PEB walks, GetPC/shellcode stubs, instruction-level anti-VM** (VMware backdoor, hypervisor CPUID, Red Pill), and **hash-database resolution of hash-obfuscated imports** |
-| **ELF** | class/machine/type, imports, sections, **static+stripped posture, legacy/IoT-architecture profile, high-entropy code packing** |
+| **ELF** | class/machine/type, imports, sections, **static+stripped posture, legacy/IoT-architecture profile, high-entropy code packing**, DDoS/IoT bots, router exploits, fileless loaders, tiny stubs |
 | **Mach-O** | CPU, type, imports, sections |
 | **Windows shortcut (.lnk)** | ShellLinkHeader + StringData parsing, LOLBin target detection, embedded command-line extraction & deobfuscation, reversed-URL C2 recovery |
-| **Scripts** | `.ps1/.psm1/.bat/.cmd/.vbs/.js/.wsf/.hta/.sh` — Defender/AMSI tampering, download-and-execute cradles, persistence, multi-layer deobfuscation |
+| **Scripts** | `.ps1/.psm1/.bat/.cmd/.vbs/.js/.wsf/.hta/.sh` — Defender/AMSI tampering, download-and-execute cradles, persistence, multi-layer deobfuscation, multi-architecture shell droppers |
 | **Android APK / DEX** | manifest, permissions, exported components, native libs, embedded payloads, DEX string/API scanning |
-| **Archives & containers** | ZIP/JAR/Office OOXML/MSIX/AppX entry inspection (no disk extraction); RAR/7z/gzip/bzip2/xz detection; recursive safe carving (`--carve`) |
+| **npm and Python packages** | `.tgz`, `.tar.gz`, `.whl`, `.zip` — install hooks, import-time code, `.pth` startup files, data theft, reverse shells, dependency-confusion versions |
+| **Archives & containers** | ZIP/JAR/Office OOXML/MSIX/AppX entry inspection (no disk extraction, VBA macros not parsed); RAR/7z/bzip2/xz and other gzip files are identified but not opened; recursive safe carving (`--carve`) |
 | **PDF** | structural analysis |
 
 ---

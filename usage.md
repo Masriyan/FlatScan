@@ -96,6 +96,16 @@ graph LR
 ./flatscan -f stage1.ps1 -m deep --decode-depth 4 --html report.html
 ```
 
+### npm and Python Packages
+
+```bash
+# Install hooks, import-time code and .pth startup files are judged separately
+./flatscan -f some-package-1.2.3.tgz -m standard
+./flatscan -f some_package-1.2.3-py3-none-any.whl -m standard   # zip packages and wheels need standard or deep
+```
+
+Findings appear in the "Supply chain" category. Test, example and documentation folders are not scored.
+
 ### Code-Level Disassembly (0.8.0+)
 
 ```bash
@@ -107,6 +117,8 @@ graph LR
 ```
 
 ---
+
+Report packs are published only after all artifacts and `manifest.json` are written. Choose a new destination directory for each run; FlatScan rejects an existing destination rather than mixing reports.
 
 ## Complete Flag Reference
 
@@ -185,6 +197,8 @@ graph LR
 > `--web-port` / `--watch-interval`.
 
 ### Web GUI (0.6.0+)
+
+**Rule packs** in the command bar is off by default. Turn it on to apply the server's `--rules` / `--plugins` packs, or the repository's `rules/` directory when neither is configured. Run the server from the repository root to use that fallback. Turning it off leaves built-in static detectors active. This control is separate from generating YARA or Sigma exports. After a scan, check the coverage summary beside the verdict or open **Detection provenance** for individual load warnings. To measure the effect of rule packs, scan the same file twice with the same name, mode, and analysis settings, changing only the toggle. In the result, select **Compare rule packs ON / OFF**. Both jobs must still be retained by the web server, and the ON job must have loaded at least one rule.
 
 | Flag | Default | Description |
 |------|---------|-------------|
@@ -295,7 +309,7 @@ stateDiagram-v2
 ./flatscan --web --web-port 8080  # custom port
 ```
 
-Launches a self-contained browser GUI. Upload a file, choose a scan mode and options, and view the result across nine tabs — no install, no external assets, no authentication.
+Launches a self-contained browser GUI. Upload a file, choose a scan mode and options, and view the result across seven tabs — no install, no external assets, no authentication.
 
 ---
 
@@ -322,16 +336,16 @@ graph LR
     B --> C[Toggle options<br/>carve · yara · sigma · stix · report-pack]
     C --> D[Run Scan]
     D --> E[Poll job every 800ms]
-    E --> F[9 result tabs]
+    E --> F[7 result tabs]
     F --> G[Download outputs]
 ```
 
 1. **Drop zone** — drag a file in or click to browse. The file name, size, and type are previewed.
 2. **Scan mode** — quick / standard / deep (default standard).
-3. **Options** — `--carve`, `--yara` (on), `--sigma` (on), `--stix`, `--report-pack`.
+3. **Options** — Rule packs (off), `--carve`, `--yara` (on), `--sigma` (on), `--stix`, `--report-pack`.
 4. **Run Scan** — uploads the file and starts an asynchronous job.
-5. **Results** — nine tabs: overview, findings, IOC, functions, PE details, artifacts, profile, log, outputs.
-6. **History** — the last 10 scans are kept in the session; click any entry to reload it.
+5. **Results** — seven tabs: evidence, indicators, config, payloads, behaviour, structure, report. Downloads are on the report tab.
+6. **History** — the last 12 scans are kept in the session; click any entry to reload it.
 
 ### HTTP API
 
@@ -340,9 +354,10 @@ The same endpoints the UI uses are available for scripting on the loopback inter
 | Endpoint | Method | Body / Params | Response |
 |----------|--------|---------------|----------|
 | `/` | GET | — | Embedded HTML UI |
-| `/api/scan` | POST | `multipart/form-data`: `file`, `mode`, `carve`, `yara`, `sigma`, `stix`, `report_pack` | `202 {"job_id": "..."}` |
+| `/api/scan` | POST | `multipart/form-data`: `file`, `mode`, `carve`, `yara`, `sigma`, `stix`, `report_pack`, `scan_rules` | `202 {"job_id": "..."}` |
 | `/api/result/{id}` | GET | — | `202 {"status":"scanning",...}` while running; `200` with full `ScanResult` + `status:"done"` + `available_downloads` when complete; `200 {"status":"error",...}` on failure |
-| `/api/download/{id}/{format}` | GET | `format` ∈ `json·txt·iocs·yar·yml·stix·pack` | Streams the artifact (`pack` = report pack zipped on the fly) |
+| `/api/compare/{id}` | GET | — | Compares two scans of the same file with rule packs off and on |
+| `/api/download/{id}/{format}` | GET | `format` ∈ `json·txt·html·pdf·iocs·yar·yml·stix·pack` | Streams the artifact (`pack` = report pack zipped on the fly) |
 
 ```bash
 # Scripted upload + poll + download against the local server
@@ -362,6 +377,7 @@ curl -s http://localhost:5000/api/download/$JOB/pack -o sample.pack.zip
 - **No authentication** — anyone who can reach the port can scan and download. Keep it on `127.0.0.1` (the default) and never expose it to untrusted networks.
 - **Per-job isolation** — each upload and its outputs live in a private temp directory, deleted ~30 minutes after the scan finishes. Reload old results from history before then.
 - **Upload cap** — 256 MB per file.
+- **Work limits** — each scan runs in a separate worker process for at most 5 minutes. Two scans run at a time, four wait, and at most 12 jobs are kept; the oldest finished job is removed first.
 - The web server forces `--no-splash`, `--no-progress`, and `--no-color` internally; case-database writes are disabled so nothing is written outside the per-job temp directory.
 
 ---
@@ -406,7 +422,7 @@ graph LR
 | YARA rule | `--yara` | Auto-generated hunting rule with structural guards |
 | Sigma rule | `--sigma` | SIEM/EDR hunting rule with ATT&CK tags |
 | STIX 2.1 | `--stix` | Threat intel bundle: File SCO, Malware SDO, Indicators, Relationships |
-| Report Pack | `--report-pack` | All of the above in one directory, named `<sample>_<sha256[:8]>.<kind>` — see the published example in [`reports/`](reports/README.md) |
+| Report Pack | `--report-pack` | Ten files in one new directory, named `<sample>_<sha256[:8]>.<kind>`, plus `manifest.json` — see the [published example](reports/vidar.exe.pack/README.md) |
 | Batch JSON | `--batch-json` | JSON summary of batch scan results (written after `--dir` scan) |
 | Case DB | `--case` | JSONL append-only case record |
 
@@ -513,7 +529,8 @@ FLATSCAN: MALICIOUS score=92 file=artifact.exe findings=11 sha256=deadbeef...
 | `2` | Usage error (bad or mutually-exclusive flags) |
 
 > **Batch mode** (`--dir`) now returns the **worst file's** exit code (20 → 10 → 0),
-> so a directory scan can gate a pipeline just like a single-file scan. The batch
+> so a directory scan can gate a pipeline just like a single-file scan. If a file could not be
+> scanned and no other file raised the code, it returns `1`. The batch
 > summary table is written to **stdout** (redirectable); per-file progress goes to stderr.
 > Combine with `-q`/`--quiet` and `--batch-json` for clean machine-readable output.
 
@@ -702,6 +719,13 @@ The terminal report header now includes a per-category breakdown showing which d
 ```
 Risk score: 82/100   Score breakdown: [Injection:28 Network:18 Evasion:14 Credential:12 Persistence:10]
 ```
+
+Findings that rest on the same evidence count once: the strongest carries the points, and the others are
+marked `score_superseded` in JSON and "not added to score" in the web GUI.
+
+A file that names many unrelated malware types at once may be a rule pack or a report. Text, HTML and PDF
+files of that kind are capped at 20. Files that can run are held at 79 instead and need a manual review,
+because the same strings can be added to malware on purpose.
 
 The breakdown is also available in JSON output under `score_breakdown`:
 
@@ -1119,7 +1143,8 @@ echo "file,score,verdict,findings,iocs,sha256" > triage.csv
 | Batch scan exits 0 despite bad files | Fixed in 0.10.1 — batch now returns the worst file's code. Rebuild if you are on an older binary. |
 | `flatscan --help \| less` shows nothing | Fixed in 0.10.1 — `--help` now writes to stdout. |
 | Unknown flag dumps the whole help | Fixed in 0.10.1 — you now get one line plus a "did you mean" suggestion. |
-| Large file slow | Files >100MB use mmap on Linux automatically |
+| Large file slow | The file is copied to a temporary snapshot first. Use `-m quick` or lower `--max-analyze-bytes`. Files over 1 GiB are rejected |
+| `report pack destination already exists` | Choose a new directory for each `--report-pack` run |
 | Archive bomb warning | Increase `--max-archive-files` or `--max-carves` |
 | Custom rules not loading | Check path: `--rules path/to/rules/` (accepts files or directories) |
 | `--report-pack` missing STIX | STIX is included in report packs since v0.3.0 |
